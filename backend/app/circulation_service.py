@@ -95,7 +95,7 @@ def copy_output(s,c):
       'circulation':snapshot(d),'availability':availability(s,c),'suggested_on':due.astimezone(TZ).date(),'copy_count':count,'period_days':days,
       'branch':s.get(Branch,d.branch_id).name if d.branch_id else c.sigla,'loan_id':loan.id if loan else None}
 
-def reader_check(s,r,p,actor=None,override=False,reason='',additional=0,renew=False):
+def reader_check(s,r,p,actor=None,override=False,reason='',additional=0,renew=False,renewing_loan_id=None):
     if r.status!='active':fail('Читатель заблокирован или приостановлен: '+r.block_reason)
     if s.scalar(select(Fine.id).where(Fine.reader_id==r.id,Fine.status=='pending').limit(1)):fail('Есть незакрытый штраф')
     if (p.block_incidents or renew) and s.scalar(select(Incident.id).where(Incident.reader_id==r.id,Incident.status=='open').limit(1)):fail('Есть открытое дело об инциденте')
@@ -106,7 +106,7 @@ def reader_check(s,r,p,actor=None,override=False,reason='',additional=0,renew=Fa
     loans=list(s.scalars(select(Loan).where(Loan.reader_id==r.id,Loan.closed_at.is_(None))))
     limit=r.limits_override.get('max_active_loans',p.max_loans)
     if additional and len(loans)+additional>limit:violations.append('Превышен лимит выдач')
-    if p.block_overdue and any(aware(x.due_at)<now for x in loans):violations.append('Есть просроченные книги')
+    if p.block_overdue and any(x.id!=renewing_loan_id and aware(x.due_at)<now for x in loans):violations.append('Есть просроченные книги')
     if override:
         if not actor:fail('Исключение недоступно',403)
         require(actor,'circulation.override_limits');valid_reason(reason)
@@ -195,14 +195,18 @@ def lock_loan(s,id):
 def renew(s,actor,id,body,own=False):
     loan,r,c=lock_loan(s,id);p=policy(s)
     if own and r.user_id!=actor.id:fail('Выдача другого читателя',403)
-    if loan.closed_at or aware(loan.due_at)<utcnow():fail('Закрытую или просроченную выдачу продлить нельзя')
+    overdue=aware(loan.due_at)<utcnow()
+    if loan.closed_at or (own and overdue):fail('Закрытую или просроченную выдачу продлить нельзя')
     if body.version!=loan.version:fail('Выдача уже изменена. Обновите карточку')
     if not p.renewals_enabled or loan.renewal_count>=p.max_renewals:fail('Лимит продлений исчерпан или продление отключено')
-    reader_check(s,r,p,actor,body.override if not own else False,body.reason,renew=True)
+    reader_check(s,r,p,actor,body.override if not own else False,body.reason,renew=True,renewing_loan_id=loan.id)
     if queued_others(s,record_id(s,c),r.id):fail('Есть бронь другого читателя')
-    prev=loan.due_at;calculated=aware(prev)+timedelta(days=p.renewal_days)
+    prev=loan.due_at
+    base=end_day(today()) if overdue else aware(prev)
+    calculated=base+timedelta(days=p.renewal_days)
     if own and body.due_on:fail('Ручная дата доступна только сотруднику',403)
     loan.due_at=due_date(s,c,r,p,actor,body.due_on,calculated,body.reason,prev)
+    loan.status='active'
     loan.version+=1;loan.renewal_count+=1;loan.updated_at=utcnow()
     event(s,loan,'renewed',actor,prev,{'reason':body.reason});notice(s,r.id,'renewed',f'renew:{loan.id}:{loan.version}',{'due_at':loan.due_at},loan.id)
     return {'id':loan.id,'due_at':loan.due_at,'version':loan.version}

@@ -91,6 +91,41 @@ def test_renewal_and_stale_form(client):
     assert result['events'][1]['previous_due']==before['due_at']
 
 
+
+@pytest.mark.parametrize('manual,other_overdue',[(False,False),(True,False),(True,True)])
+def test_staff_renews_overdue_loan(client,manual,other_overdue):
+    readers,copies,_=seed()
+    loans=issue(client,readers[0],copies[:2]).json()['loans']
+    loan_id,other_id=[loan['id'] for loan in loans]
+    with session() as s:
+        s.get(Reader,readers[0]).user_id=1
+        loan=s.get(Loan,loan_id)
+        loan.issued_at=utcnow()-timedelta(days=40)
+        loan.due_at=end_day(today()-timedelta(days=30))
+        loan.status='overdue'
+        if other_overdue:
+            s.get(Loan,other_id).issued_at=loan.issued_at
+            s.get(Loan,other_id).due_at=loan.due_at
+        s.commit()
+
+    body={'request_key':str(uuid4()),'version':1}
+    own=client.post(f'/api/circulation/mine/{loan_id}/renew',json=body)
+    assert own.status_code==409,own.text
+    if manual:
+        body.update(due_on=str(today()+timedelta(days=2)),reason='Продление на абонементе')
+    url=f'/api/circulation/loans/{loan_id}/renew'
+    result=client.post(url,json=body)
+    if other_overdue:
+        assert result.status_code==409,result.text
+        assert result.json()['detail']=='Есть просроченные книги'
+        result=client.post(url,json={**body,'override':True})
+    assert result.status_code==200,result.text
+    with session() as s:
+        loan=s.get(Loan,loan_id)
+        assert loan.status=='active'
+        assert loan.due_at==end_day(today()+timedelta(days=2 if manual else 14)).replace(tzinfo=None)
+        assert loan.renewal_count==1
+
 def test_return_blocked_overdue_fine_once_and_sweep(client):
     readers,copies,_=seed();id=issue(client,readers[0],[copies[0]]).json()['loans'][0]['id']
     with session() as s:
