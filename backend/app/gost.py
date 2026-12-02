@@ -1,6 +1,6 @@
 """Assisted draft output, not a complete GOST conformance validator.
 Based on the user-supplied GOST R 7.0.100-2018, clauses cited in each issue.
-No invented values, no transformation of author headings into responsibility.
+Use recorded contributor names when a four-author book has no responsibility statement.
 """
 import re
 
@@ -49,6 +49,30 @@ def describe(marc,kind='single'):
     for c in ('n','p'):
         for s in values('245',c): title=element(title,s,'. ')
     responsibility=value('245','c')
+    main_author=next((f for f in fs('100') if sub(f,'a')),None)
+    authors={}
+    for f in ([main_author] if main_author else []) + fs('700'):
+        roles=sub(f,'e') + sub(f,'4')
+        if f is not main_author and roles and not any(
+            role.casefold().rstrip(' .,:;/') in {'aut','author','автор','авт'} for role in roles
+        ):
+            continue
+        for name in sub(f,'a'):
+            name=name.rstrip(' ,;/')
+            if name:
+                authors.setdefault(''.join(name.casefold().split()),name)
+    # Read only the first group of responsibility; later groups can name editors
+    # and institutions. Require recognizable personal names before counting commas.
+    first_group=responsibility.split(';',1)[0]
+    listed_names=[name.strip() for name in first_group.split(',')]
+    has_author_list=len(listed_names)>=4 and all(
+        re.fullmatch(r'(?:[^\W\d_]\.\s*){1,3}[^\W\d_][\w’\x27-]*\.?|'
+                     r'[^\W\d_][\w’\x27-]*\s+(?:[^\W\d_]\.\s*){1,3}',name)
+        for name in listed_names
+    )
+    title_first=kind=='single' and (len(authors)>=4 or has_author_list)
+    if title_first and not responsibility:
+        responsibility=', '.join(authors.values())
     if responsibility: title=element(title,responsibility,' / ')
     if not value('245','a'): issue('title','5.2.3','Не заполнено основное заглавие (245$a).')
     if not responsibility: issue('responsibility','5.2.6','Проверьте первые сведения об ответственности (245$c) по источнику. Поле «Автор» 100$a не заменяет эту строку.')
@@ -117,11 +141,9 @@ def describe(marc,kind='single'):
     else:
         text=area_join([title,edition,*pub_parts,*physical,' '.join(series),*notes,*electronic,*identifiers,content])
     # The appendix examples prepend a heading to the description (4.1, appendix A).
-    # Use an existing personal-name heading; never derive initials or substitute
-    # it for the transcription of responsibility in 245$c.
-    main_author=next((f for f in fs('100') if sub(f,'a')),None)
+    # For four or more authors, the record starts with the title.
     heading=' '.join(s['value'].strip() for s in (main_author or {}).get('subfields',[])
-                     if s['code'] in ('a','b','c','d','q') and s['value'].strip()).rstrip(' ,;/')
+                     if s['code'] in ('a','b','c','d','q') and s['value'].strip()).rstrip(' ,;/') if not title_first else ''
     record_text=(heading+('' if heading.endswith('.') else '.')+' '+text) if heading and text else text
     return {'standard':'ГОСТ Р 7.0.100–2018','kind':kind,'text':text,'heading':heading,'record_text':record_text,'issues':issues,'requires_review':True,
             'scope':'Черновик одноуровневого описания или описания составной части. Нужна сверка с ресурсом; многоуровневое описание и все специальные случаи не автоматизированы.'}
