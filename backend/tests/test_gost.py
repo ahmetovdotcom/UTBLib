@@ -45,12 +45,10 @@ def test_legacy_series_from_new_worksheet():
 
 def test_record_heading_is_separate_from_transcribed_responsibility():
     result=describe(marc(field('100',a='Асанов, М. К.'),field('245',a='Қазақстан тарихы',c='Марат Асанов')))
-    assert result['text']=='Қазақстан тарихы / Марат Асанов.'
-    assert result['record_text']=='Асанов, М. К. Қазақстан тарихы / Марат Асанов.'
+    assert result['text']=='Қазақстан тарихы / М. К. Асанов ; Марат Асанов.'
+    assert result['record_text']=='Асанов, М. К. Қазақстан тарихы / М. К. Асанов ; Марат Асанов.'
     missing=describe(marc(field('100',a='Асанов, М. К.'),field('245',a='Қазақстан тарихы')))
-    assert missing['record_text']=='Асанов, М. К. Қазақстан тарихы.'
-    assert ' / ' not in missing['record_text']
-    assert any(i['code']=='responsibility' for i in missing['issues'])
+    assert missing['record_text']=='Асанов, М. К. Қазақстан тарихы / М. К. Асанов.'
     assert describe(marc(field('100',d='1900–1980'),field('245',a='Книга')))['heading']==''
 
 
@@ -99,3 +97,20 @@ def test_identifier_qualifiers_and_language_preserved():
                          field('020',a='ISBN 978-0-123456-78-9',q='paperback')))
     assert result['record_text']=='The spiritual heritage / A. Author. — ISBN 978-0-123456-78-9 (paperback).'
     assert 'None' not in result['text']
+
+
+def test_monograph_uses_initials_first_when_responsibility_is_blank():
+    result=describe(marc(field('100',a='Абдолдинова Г.Т.'),
+                         field('245',a='Тестілік бақылау',b='Монография',c=''),
+                         field('260',a='Астана',b='tech.kz',c='2018')))
+    assert result['record_text']==(
+        'Абдолдинова Г.Т. Тестілік бақылау : монография / Г.Т. Абдолдинова — Астана : tech.kz, 2018.')
+
+
+def test_author_precedes_other_responsibility_and_is_not_repeated():
+    author=field('100',a='Абдолдинова Г.Т.')
+    editor='под редакцией А. А. Иванова'
+    result=describe(marc(author,field('245',a='Монография',c=editor)))
+    assert result['text']==f'Монография / Г.Т. Абдолдинова ; {editor}.'
+    result=describe(marc(author,field('245',a='Монография',c=f'Г. Т. Абдолдинова ; {editor}')))
+    assert result['text']==f'Монография / Г. Т. Абдолдинова ; {editor}.'

@@ -142,10 +142,11 @@ def cover(identifier:str,s=Depends(get_db)):
 
 @router.get('/api/student/v1/books/{identifier}')
 def detail(identifier:str,response:Response,subject=Depends(authenticated_subject),s=Depends(get_db)):
-    from .public_catalog import project,present,inventory
+    from .public_catalog import bibliographic_description,project,present,inventory
     from .db import DocumentType
     record=get_record(s,identifier)
     book=present(project(record,dict(s.execute(select(DocumentType.id,DocumentType.name)).all())),inventory(s).get(record.id,{}),full=True)
+    book['bibliographicDescription'] = bibliographic_description(record.marc)
     response.headers.update(PRIVATE)
     return {'data':book,'success':True}
 

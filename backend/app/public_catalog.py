@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, select
 
+from .gost import describe
 from .db import AcquisitionLine, Copy, DocumentType, Record, get_db
 from .circulation_models import ACTIVE_RESERVATIONS, CopyCirculation, Loan, Reservation
 from .reader_models import Branch
@@ -283,6 +284,16 @@ def facets(faculty_works_only:bool=False,s=Depends(get_db)):
             'years': {'min': min(years, default=date.today().year), 'max': max(years, default=date.today().year)}, 'total': len(books)}
 
 
+def bibliographic_description(marc):
+    # Keep internal notes and electronic locations out of the reader catalogue.
+    tags = {'020', '022', '100', '245', '250', '260', '264', '300',
+            '336', '337', '440', '490', '700', '773'}
+    public_marc = {'fields': [field for field in marc.get('fields', [])
+                             if field.get('tag') in tags]}
+    kind = 'component' if marc.get('leader', '')[7:8] in ('a', 'b') else 'single'
+    return describe(public_marc, kind)['record_text']
+
+
 @router.get('/books/{identifier}')
 def book(identifier: str, s=Depends(get_db)):
     if len(identifier) > 128:
@@ -293,4 +304,8 @@ def book(identifier: str, s=Depends(get_db)):
         found = next((b for b in sorted(books, key=lambda b: b['_id']) if isbn_key(identifier) in b['_isbns']), None)
     if found is None:
         raise HTTPException(404, 'Книга не найдена')
-    return {'data': present(found, inventory(s).get(found['_id'], {})), 'success': True}
+    data = present(found, inventory(s).get(found['_id'], {}))
+    record = s.get(Record, found['_id'])
+    if record is not None:
+        data['bibliographicDescription'] = bibliographic_description(record.marc)
+    return {'data': data, 'success': True}

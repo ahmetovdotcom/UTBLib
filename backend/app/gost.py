@@ -1,6 +1,6 @@
 """Assisted draft output, not a complete GOST conformance validator.
 Based on the user-supplied GOST R 7.0.100-2018, clauses cited in each issue.
-Use recorded contributor names when a four-author book has no responsibility statement.
+Use recorded author names alongside the responsibility statement.
 """
 import re
 
@@ -29,23 +29,38 @@ def identifier(prefix, value):
     return prefix + ' ' + re.sub(r'^' + prefix + r'\s*:?\s*', '', value.strip(), flags=re.I)
 
 
+SURNAME_FIRST = re.compile(
+    r"(?P<surname>[^\W\d_][\w’'-]*)(?:,\s*|\s+)(?P<initials>(?:[^\W\d_]\.\s*){1,3})"
+)
+
+
+def initials_first(name):
+    match = SURNAME_FIRST.fullmatch(name)
+    if match is None:
+        return name
+    return match['initials'].rstrip() + ' ' + match['surname']
+
+
 def describe(marc,kind='single'):
     fields=marc['fields']
     def fs(tag): return [f for f in fields if f['tag']==tag]
     def values(tag,code): return [s['value'].strip() for f in fs(tag) for s in f.get('subfields',[]) if s['code']==code and s['value'].strip()]
     def value(tag,code): return ' ; '.join(values(tag,code))
     def sub(f,code): return [s['value'].strip() for s in f.get('subfields',[]) if s['code']==code and s['value'].strip()]
-    def area_join(parts):
+    def area_join(parts, first_separator=None):
         result=''
         for text in filter(None,parts):
             text=text.strip()
-            if result: result+=(' — ' if result.endswith(('.', '…')) else '. — ')
+            if result:
+                result+=first_separator or (' — ' if result.endswith(('.', '…')) else '. — ')
+                first_separator=None
             result+=text
         return result+('' if not result or result.endswith('.') else '.')
     issues=[]
     def issue(code,clause,message): issues.append({'code':code,'clause':clause,'message':message})
     title=value('245','a')
-    for s in values('245','b'): title=element(title,s,' : ')
+    for s in values('245','b'):
+        title=element(title,'монография'+s[len('Монография'):] if kind=='single' and s.rstrip(' /:')=='Монография' else s,' : ')
     for c in ('n','p'):
         for s in values('245',c): title=element(title,s,'. ')
     responsibility=value('245','c')
@@ -71,8 +86,26 @@ def describe(marc,kind='single'):
         for name in listed_names
     )
     title_first=kind=='single' and (len(authors)>=4 or has_author_list)
-    if title_first and not responsibility:
-        responsibility=', '.join(authors.values())
+    inferred_responsibility=False
+    if kind=='single' and (title_first or main_author):
+        names=[initials_first(name) for name in authors.values()]
+        if not title_first:
+            name=sub(main_author,'a')[0].rstrip(' ,;/')
+            formatted=initials_first(name)
+            names=[formatted] if formatted!=name else []
+        if names:
+            # An existing leading author statement can use different spacing.
+            # Normalize only for comparison and keep the remaining groups verbatim.
+            def name_key(name):
+                return ''.join(initials_first(name.strip()).casefold().split()).rstrip('.')
+            author_keys={name_key(name) for name in names}
+            group=first_group.strip(' /')
+            recorded_keys={name_key(name) for name in group.split(',')} | {name_key(group)}
+            if not author_keys.issubset(recorded_keys):
+                responsibility=element(', '.join(names),responsibility,' ; ')
+                inferred_responsibility=not title_first
+            elif len(names)==1 and SURNAME_FIRST.fullmatch(group):
+                responsibility=initials_first(group)+responsibility[len(first_group):]
     if responsibility: title=element(title,responsibility,' / ')
     if not value('245','a'): issue('title','5.2.3','Не заполнено основное заглавие (245$a).')
     if not responsibility: issue('responsibility','5.2.6','Проверьте первые сведения об ответственности (245$c) по источнику. Поле «Автор» 100$a не заменяет эту строку.')
@@ -139,7 +172,8 @@ def describe(marc,kind='single'):
         leading=area_join([title,edition,content]).removesuffix('.')
         text=area_join([leading+(' // '+' ; '.join(hosts) if hosts else ''),*notes,*electronic])
     else:
-        text=area_join([title,edition,*pub_parts,*physical,' '.join(series),*notes,*electronic,*identifiers,content])
+        text=area_join([title,edition,*pub_parts,*physical,' '.join(series),*notes,*electronic,*identifiers,content],
+                       first_separator=' — ' if inferred_responsibility and pub_parts and not edition else None)
     # The appendix examples prepend a heading to the description (4.1, appendix A).
     # For four or more authors, the record starts with the title.
     heading=' '.join(s['value'].strip() for s in (main_author or {}).get('subfields',[])
