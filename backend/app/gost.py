@@ -142,7 +142,7 @@ def describe(marc,kind='single'):
         for v in sub(f,'x'): a=element(a,identifier('ISSN',v),', ')
         for v in sub(f,'v'): a=element(a,v,' ; ')
         series.append('('+a+')')
-    notes=values('500','a')
+    notes=[*values('500','a'), *values('504','a')]
     identifiers=[]
     for tag,prefix in [('020','ISBN'),('022','ISSN')]:
         for f in fs(tag):

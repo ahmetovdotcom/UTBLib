@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
 from pydantic import Field, field_validator, model_validator
-from sqlalchemy import select, func
+from sqlalchemy import case, select, func, tuple_
 from .db import Acquisition, AcquisitionLine, AcquisitionHistory, Copy, CopyHistory, Withdrawal, Record
 from .acquisitions import Strict, LineInput, digest, lock_request, receipt_output, copy_output
 
@@ -168,6 +168,53 @@ def make_router(auth,db):
             if c.status=='active': change_status(s,c,'cancelled',body.reason)
         r.status='cancelled'
         return audit(s,r,body,'cancel',hashed,before)
+
+    @router.get('/copies/inventory-book')
+    def inventory_book(
+        number_from: str | None = Query(None, pattern=r'^[0-9]{1,100}$'),
+        number_to: str | None = Query(None, pattern=r'^[0-9]{1,100}$'),
+        offset: int = Query(0, ge=0),
+        limit: int = Query(50, ge=1, le=100),
+        s=Depends(db),
+    ):
+        number = Copy.inventory_number
+        numeric = number.regexp_match(r'^[0-9]+$')
+        # Compare by digit count and then value to support leading zeroes and long identifiers.
+        digits = func.coalesce(func.nullif(func.ltrim(number, '0'), ''), '0')
+        numeric_key = tuple_(func.length(digits), digits)
+
+        def bound(value):
+            digits = value.lstrip('0') or '0'
+            return len(digits), digits
+
+        if number_from is not None and number_to is not None and bound(number_from) > bound(number_to):
+            raise HTTPException(422, 'Начальный номер должен быть не больше конечного.')
+        filters = []
+        if number_from is not None or number_to is not None:
+            filters.append(numeric)
+        if number_from is not None:
+            filters.append(numeric_key >= bound(number_from))
+        if number_to is not None:
+            filters.append(numeric_key <= bound(number_to))
+
+        total = s.scalar(select(func.count()).select_from(Copy).where(*filters))
+        record_id = func.coalesce(Copy.record_id, AcquisitionLine.record_id)
+        rows = s.execute(
+            select(number, Copy.status, Record, AcquisitionLine.title_snapshot)
+            .outerjoin(AcquisitionLine, Copy.line_id == AcquisitionLine.id)
+            .outerjoin(Record, Record.id == record_id)
+            .where(*filters)
+            .order_by(case((numeric, 0), else_=1),
+                      case((numeric, func.length(digits))),
+                      case((numeric, digits)), number)
+            .offset(offset).limit(limit)
+        )
+        return {'total': total, 'items': [
+            {'inventory_number': number, 'status': status,
+             'record_id': record.id if record else None,
+             'title': title(record) if record else snapshot or 'Без заглавия'}
+            for number, status, record, snapshot in rows
+        ]}
 
     @router.get('/copies/lookup')
     def lookup(inventory_number:str=Query(min_length=1,max_length=100),s=Depends(db)):

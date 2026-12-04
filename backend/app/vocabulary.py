@@ -1,4 +1,4 @@
-import hashlib,unicodedata
+import hashlib,re,unicodedata
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from .db import VocabularyEntry
@@ -33,6 +33,10 @@ def apply_vocabularies(s,t,marc,previous=None,*,descriptive_warnings=False):
             for value in values(marc,tag,code):
                 key=value_key(value)
                 if key in known: continue
+                if ((tag,code)==('504','a') and not settings.get('auto_add') and not settings.get('allow_edit')
+                    and value_key('Библиогр.:') in known
+                    and re.fullmatch(r'Библиогр\.:\s+с\.\s*[0-9]+(?:\s*[-–—,;]\s*[0-9]+)*\.?', normalized(value))):
+                    continue
                 if settings.get('auto_add'):
                     if len(normalized(value))>1000:
                         warnings.append(f'{tag}${code}: значение сохранено в записи, но слишком длинное для справочника (максимум 1000 символов)');continue
