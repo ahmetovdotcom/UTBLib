@@ -287,7 +287,7 @@ def facets(faculty_works_only:bool=False,s=Depends(get_db)):
 def bibliographic_description(marc):
     # Keep internal notes and electronic locations out of the reader catalogue.
     tags = {'020', '022', '100', '245', '250', '260', '264', '300',
-            '336', '337', '440', '490', '504', '700', '773'}
+            '336', '337', '440', '490', '504', '700', '773', '945'}
     public_marc = {'fields': [field for field in marc.get('fields', [])
                              if field.get('tag') in tags]}
     kind = 'component' if marc.get('leader', '')[7:8] in ('a', 'b') else 'single'

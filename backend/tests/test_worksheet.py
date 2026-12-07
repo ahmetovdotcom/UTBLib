@@ -5,9 +5,9 @@ from test_catalog import client
 
 def test_new_screenshot_order_and_preserved_dictionary_settings():
     config=default_config()
-    assert [c['tag'] for c in config][:30]==[
+    assert [c['tag'] for c in config][:32]==[
         '000','001','005','008','013','020','040','041','080','090','097','100',
-        '700','245','246','250','256','260','300','440','520','541','653','650',
+        '700','245','945','246','250','256','260','300','440','504','520','541','653','650',
         '856','900','901','952','990','998']
     by_tag={c['tag']:c for c in config}
     assert by_tag['090']['subfields']==['a','f','c','x']

@@ -59,6 +59,8 @@ def describe(marc,kind='single'):
     issues=[]
     def issue(code,clause,message): issues.append({'code':code,'clause':clause,'message':message})
     title=value('245','a')
+    for parallel in values('945','a'):
+        title=element(title,parallel.lstrip('= ').rstrip('= '),'=')
     for s in values('245','b'):
         title=element(title,'монография'+s[len('Монография'):] if kind=='single' and s.rstrip(' /:')=='Монография' else s,' : ')
     for c in ('n','p'):

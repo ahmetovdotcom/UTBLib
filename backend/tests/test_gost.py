@@ -114,3 +114,21 @@ def test_author_precedes_other_responsibility_and_is_not_repeated():
     assert result['text']==f'Монография / Г.Т. Абдолдинова ; {editor}.'
     result=describe(marc(author,field('245',a='Монография',c=f'Г. Т. Абдолдинова ; {editor}')))
     assert result['text']==f'Монография / Г. Т. Абдолдинова ; {editor}.'
+
+def test_repeatable_parallel_titles_precede_subtitle():
+    from app.public_catalog import bibliographic_description
+
+    config = default_config()
+    tags = [row['tag'] for row in config]
+    assert tags[tags.index('245') + 1] == '945'
+    dictionary = {**DICTIONARY, **definitions(DICTIONARY)}
+    title = field('245', a='Основное заглавие', b='учебное пособие', c='А. С. Квасов')
+    title.update(ind1='1', ind2='0')
+    m = marc(title, field('945', a='Первое заглавие'), field('945', a='Второе заглавие'))
+    assert not validate_marc(m, config, dictionary)[0]
+    expected = 'Основное заглавие=Первое заглавие=Второе заглавие : учебное пособие / А. С. Квасов.'
+    assert describe(m)['record_text'] == expected
+    assert bibliographic_description(m) == expected
+    assert describe(marc(title, field('246', a='Другая форма')))['record_text'] == (
+        'Основное заглавие : учебное пособие / А. С. Квасов.'
+    )
