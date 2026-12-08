@@ -146,3 +146,25 @@ def test_linked_acquisition_copies_filters_and_cache_refresh(client):
     assert client.get(ROOT + '/catalog?q=Тестовая').json()['meta']['total'] == 0
     assert client.get(ROOT + '/catalog?limit=101').status_code == 422
     assert client.get(ROOT + '/books/utblib-9999999').status_code == 404
+
+def test_subtitle_resource_type_uses_dictionary_and_counts_each_book_once(client):
+    from app.db import VocabularyEntry
+
+    _, _, rid = seed()
+    with session() as s:
+        record = s.get(Record, rid)
+        doc_type = s.get(DocumentType, record.type_id)
+        doc_type.name = 'Книга'
+        record.marc = {**record.marc, 'fields': [*record.marc['fields'],
+                      field('245', 'b', 'учебник.'), field('245', 'b', 'Учебник'),
+                      field('245', 'b', 'Произвольное продолжение')]}
+        s.add_all([VocabularyEntry(type_id=doc_type.id, tag='245', code='b', value=label,
+                                   value_key=str(i)) for i, label in enumerate(('Учебник', 'Хрестоматия'))])
+        s.commit()
+
+    facets = client.get(ROOT + '/facets').json()['resource_types']
+    by_label = {row['label']: row for row in facets if row.get('group') == 'subtitle'}
+    assert {k: row['count'] for k, row in by_label.items()} == {'Учебник': 1, 'Хрестоматия': 0}
+    for label, expected in [('Учебник', 1), ('Хрестоматия', 0)]:
+        assert client.get(ROOT + '/catalog', params={'resource_type': by_label[label]['value']}).json()['meta']['total'] == expected
+    assert client.get(ROOT + '/catalog', params={'resource_type': 'book'}).json()['meta']['total'] == 1

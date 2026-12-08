@@ -4,6 +4,8 @@ Never serialize Record/Copy models or search Record.search_text here: those incl
 staff notes, acquisition data and other fields that are not public bibliography.
 """
 import re
+import unicodedata
+from hashlib import sha256
 from collections import Counter
 from datetime import date
 from threading import RLock
@@ -14,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, select
 
 from .gost import describe
-from .db import AcquisitionLine, Copy, DocumentType, Record, get_db
+from .db import AcquisitionLine, Copy, DocumentType, Record, VocabularyEntry, get_db
 from .circulation_models import ACTIVE_RESERVATIONS, CopyCirculation, Loan, Reservation
 from .reader_models import Branch
 from .catalog_languages import language, languages
@@ -34,6 +36,18 @@ def values(marc, tag, code):
 
 def isbn_key(value):
     return re.sub(r'[^0-9X]', '', value.upper())
+
+
+def subtitle_type_key(value):
+    normalized = unicodedata.normalize('NFC', ' '.join(value.split()).strip(' .:;/').casefold())
+    return 'subtitle_' + sha256(normalized.encode()).hexdigest()[:16]
+
+
+def subtitle_types(s):
+    return {subtitle_type_key(value): value for value in s.scalars(
+        select(VocabularyEntry.value).join(DocumentType)
+        .where(DocumentType.name == 'Книга', VocabularyEntry.tag == '245', VocabularyEntry.code == 'b')
+        .order_by(VocabularyEntry.id))}
 
 
 def project(record, types):
@@ -87,6 +101,7 @@ def project(record, types):
         'viewer': {'authenticated': False, 'canReserve': False, 'reservationEligible': False, 'activeLoan': None},
         '_id': record.id, '_languages': langs, '_isbns': [isbn_key(x) for x in v('020', 'a')], '_category': category,
         '_udc_values': udc_values,
+        '_subtitle_types': {subtitle_type_key(x) for x in v('245', 'b')},
     }
     b['_search'] = ' '.join([title, f('245', 'b'), *authors, b['publisher']['name'], *v('020', 'a'),
                            *b['_isbns'], udc_display, f('520', 'a'), *v('653', 'a'), *v('650', 'a')]).casefold()
@@ -193,7 +208,7 @@ class Search(BaseModel):
     available_only: bool = False
     physical_only: bool = False
     material_type: str = Field('all', pattern='^(all|physical|digital|archive)$')
-    resource_type: str = Field('', max_length=255)
+    resource_type: str = Field('', max_length=1024)
     category: str = Field('', max_length=255)
     branch: str = Field('', max_length=255)
     fund: str = Field('', max_length=255)
@@ -210,6 +225,10 @@ def search(s, p):
     stock = inventory(s)
     rows = []
     split = lambda value: {x.strip() for x in value.split(',') if x.strip()}
+    requested_types = split(p.resource_type)
+    subtitle_filters = {key for key in requested_types if key.startswith('subtitle_')}
+    if subtitle_filters:
+        requested_types -= subtitle_filters - subtitle_types(s).keys()
     for b in metadata(s):
         if p.faculty_works_only and not b.get('isFacultyWork'): continue
         c = stock.get(b['_id'], {})
@@ -232,7 +251,7 @@ def search(s, p):
         if p.material_type=='archive' or p.fund: continue
         if p.format=='electronic' and (not electronic or c.get('total')): continue
         if p.format=='hybrid' and (not electronic or not c.get('total')): continue
-        if p.resource_type and b['resourceType'] not in split(p.resource_type): continue
+        if p.resource_type and b['resourceType'] not in requested_types and not requested_types.intersection(b['_subtitle_types']): continue
         if p.category and b['_category'] not in split(p.category): continue
         branches = {x['servicePoint']['code'] for x in c.get('locations', [])}
         if p.branch and not branches.intersection(split(p.branch)): continue
@@ -269,7 +288,10 @@ def facets(faculty_works_only:bool=False,s=Depends(get_db)):
     def count(items):
         return [{'value': k, 'count': n} for k, n in sorted(Counter(items).items()) if k]
     years = [b['publicationYear'] for b in books if b['publicationYear']]
-    return {'resource_types': count(b['resourceType'] for b in books),
+    subtitle_counts = Counter(key for b in books for key in b['_subtitle_types'])
+    subtitle_facets = [{'value': key, 'label': label, 'count': subtitle_counts[key], 'group': 'subtitle'}
+                       for key, label in subtitle_types(s).items()]
+    return {'resource_types': count(b['resourceType'] for b in books) + subtitle_facets,
             'languages': count(x for b in books for x in b['_languages']),
             'categories': count(b['_category'] for b in books), 'funds': [],
             'branches': [{'value': code, 'label': name, 'count': sum(any(l['servicePoint']['code'] == code for l in c['locations']) for c in stock.values())}
@@ -308,4 +330,7 @@ def book(identifier: str, s=Depends(get_db)):
     record = s.get(Record, found['_id'])
     if record is not None:
         data['bibliographicDescription'] = bibliographic_description(record.marc)
+        siglas = list(dict.fromkeys(values(record.marc, '090', 'f')))
+        if siglas and not data['loginRequired']:
+            data['storageSiglas'] = siglas
     return {'data': data, 'success': True}
