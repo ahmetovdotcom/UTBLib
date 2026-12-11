@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {usePageMemory,renderTask} from './navigation';
 import {computed, nextTick, onMounted, onUnmounted, ref} from 'vue';
+import {trendDate, trendTicks} from './trendTicks';
 import AttendanceFilter from './AttendanceFilter.vue';
 import CopyDescription from './CopyDescription.vue';
 type Filters=Record<string,string|string[]>;
@@ -27,6 +28,7 @@ const top=computed(()=>[...(data.value?.rows||[])].sort((a,b)=>b[metric.value]-a
 const max=computed(()=>Math.max(1,...top.value.map(r=>r[metric.value])));
 const peak=computed(()=>Math.max(1,...(data.value?.trend.map(r=>r[metric.value])||[])));
 const points=computed(()=>(data.value?.trend||[]).map((r,i,all)=>({...r,x:all.length===1?400:35+i*730/Math.max(1,all.length-1),y:190-r[metric.value]/peak.value*155})));
+const ticks=computed(()=>trendTicks(points.value));
 const line=computed(()=>points.value.map(p=>p.x+','+p.y).join(' '));
 function day(value:string){return value.split('-').reverse().join('.');}
 async function load(){if(busy.value)return;busy.value=true;error.value='';const token=++generation,snapshot=clone(form.value);try{const r=await props.api('/statistics/circulation?'+query(snapshot));if(token===generation){data.value=r;offset.value=0;}}catch(e){if(token===generation)error.value=String(e);}finally{if(token===generation)busy.value=false;}}
@@ -62,7 +64,7 @@ onMounted(()=>{const savedOffset=offset.value;return renderTask(Promise.all([loa
   <div class="metrics"><article v-for="(label,key) in {loans:'Выдач экземпляров',readers:'Разных читателей',copies:'Разных экземпляров',records:'Библиографических записей'}" :key="key" class="card"><span>{{label}}</span><strong>{{number(data.totals[key])}}</strong></article></div>
   <div class="chart-heading"><h2>Использование фонда</h2><label>Показатель<select v-model="metric" aria-label="Показатель"><option value="loans">Выдачи</option><option value="readers">Разные читатели</option></select></label></div>
   <div class="charts">
-   <article class="card"><h3>Динамика {{data.trend_unit==='month'?'по месяцам':'по дням'}}</h3><svg viewBox="0 0 800 225" role="img" :aria-label="'Динамика: '+(metric==='loans'?'выдачи':'читатели')"><line x1="35" x2="765" y1="190" y2="190" stroke="#d9e3ed"/><text x="35" y="20">{{number(peak)}}</text><polyline :points="line" fill="none" stroke="#008789" stroke-width="3"/><circle v-for="p in points" :key="p.period" :cx="p.x" :cy="p.y" r="3" fill="#008789"><title>{{day(p.period)}}: {{number(p[metric])}}</title></circle><text x="35" y="217">{{day(points[0]?.period||'')}}</text><text x="765" y="217" text-anchor="end">{{day(points.at(-1)?.period||'')}}</text></svg><p class="help">Повторные читатели считаются отдельно внутри каждого дня или месяца.</p></article>
+   <article class="card"><h3>Динамика {{data.trend_unit==='month'?'по месяцам':'по дням'}}</h3><svg viewBox="0 0 800 225" role="img" :aria-label="'Динамика: '+(metric==='loans'?'выдачи':'читатели')"><line x1="35" x2="765" y1="190" y2="190" stroke="#d9e3ed"/><text x="35" y="20">{{number(peak)}}</text><polyline :points="line" fill="none" stroke="#008789" stroke-width="3"/><circle v-for="p in points" :key="p.period" :cx="p.x" :cy="p.y" :r="points.length>90?2:3" fill="#008789"><title>{{day(p.period)}}: {{number(p[metric])}}</title></circle><text v-for="p in ticks" :key="p.period" :x="p.x" y="217" text-anchor="middle">{{trendDate(data.trend_unit==='month'?p.period.slice(0,7):p.period)}}</text></svg><p class="help">Повторные читатели считаются отдельно внутри каждого дня или месяца.</p></article>
    <article class="card"><h3>Наиболее востребованные · {{data.dimension.toLocaleLowerCase()}}</h3><div v-for="row in top" :key="row.key" class="bar"><div><span>{{row.label}}<small v-if="row.record_id"> · №{{row.record_id}}</small></span><strong>{{number(row[metric])}}</strong></div><div class="track"><span :style="{width:100*row[metric]/max+'%'}"></span></div></div><p v-if="!top.length" class="empty-message">За выбранный период выдач нет.</p><p v-else class="help">Показаны первые {{top.length}} групп. Полный список — в таблице.</p></article>
   </div>
   <section id="loan-statistics-table" class="card report-table">

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {usePageMemory,renderTask} from './navigation';
 import {computed, nextTick, onMounted, onUnmounted, ref} from 'vue';
+import {trendDate, trendTicks} from './trendTicks';
 import AttendanceFilter from './AttendanceFilter.vue';
 
 type Count = {visits:number;unique:number};
@@ -80,10 +81,11 @@ const series=computed(()=>{
   if(!data.value)return [];
   if(chartMode.value==='hour')return data.value.hours.map(r=>({...r,label:String(r.hour).padStart(2,'0')+':00'}));
   if(chartMode.value==='weekday')return data.value.weekdays;
-  return data.value.rows.map(r=>({...r,label:periodLabel(r)}));
+  return data.value.rows.map(r=>({...r,label:periodLabel(r),tick:trendDate(r.date_from===r.date_to?r.date_from:r.period.slice(0,7))}));
 });
 const peak=computed(()=>Math.max(1,...series.value.map(r=>r[metric.value])));
 const points=computed(()=>series.value.map((r,i)=>({x:series.value.length===1?400:30+i*740/Math.max(1,series.value.length-1),y:195-r[metric.value]/peak.value*165,...r})));
+const ticks=computed(()=>trendTicks(points.value));
 const line=computed(()=>points.value.map(p=>p.x+','+p.y).join(' '));
 const categoryMax=computed(()=>Math.max(1,...(data.value?.columns.map(c=>data.value!.totals.categories[c.key][metric.value])||[])));
 async function showJournal(row?:Row,bucket?:string,dimensionValue?:string){
@@ -160,8 +162,8 @@ onUnmounted(()=>{generation++;journalGeneration++;});
           <line v-for="n in [0,1,2,3]" :key="n" x1="30" x2="770" :y1="195-n*55" :y2="195-n*55" stroke="#e0e8f0" stroke-dasharray="4 5"/>
           <polygon v-if="points.length" :points="points[0].x+',195 '+line+' '+points[points.length-1].x+',195'" fill="#e2f3f2"/>
           <polyline :points="line" fill="none" stroke="#008789" stroke-width="3" stroke-linejoin="round"/>
-          <circle v-for="(p,i) in points.length<=90?points:[]" :key="i" :cx="p.x" :cy="p.y" r="4" fill="#008789"><title>{{p.label}}: {{number(p[metric])}}</title></circle>
-          <text x="30" y="218" fill="#72839b" font-size="12">{{series[0]?.label}}</text><text x="770" y="218" text-anchor="end" fill="#72839b" font-size="12">{{series.length>1?series[series.length-1].label:''}}</text>
+          <circle v-for="(p,i) in points" :key="i" :cx="p.x" :cy="p.y" :r="points.length>90?2:4" fill="#008789"><title>{{p.label}}: {{number(p[metric])}}</title></circle>
+          <text v-for="p in ticks" :key="p.label" :x="p.x" y="218" text-anchor="middle" fill="#72839b" font-size="12">{{'tick' in p ? p.tick : p.label}}</text>
           <text x="30" y="18" fill="#536478" font-size="12">{{number(peak)}}</text>
         </svg>
         <p class="chart-note">При выборе уникальных читателей один человек считается один раз в каждой точке диаграммы.</p>
