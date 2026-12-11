@@ -57,7 +57,7 @@ def test_catalog_cards_filters_and_facets_share_effective_udc_without_rewriting_
         record = s.get(Record, rid)
         marc = deepcopy(record.marc)
         marc['fields'] += [field('080', value='6'), field('090', value='621.385'),
-                           field('090', 'f', 'PRIVATE_STORAGE')]
+                           field('090', 'f', 'ab1')]
         record.marc = marc
         record.version += 1
         type_id = record.type_id
@@ -79,7 +79,7 @@ def test_catalog_cards_filters_and_facets_share_effective_udc_without_rewriting_
     facets = client.get(root+'/facets').json()['udc']
     assert {'value': '621.385', 'count': 1} in facets
     assert {'value': '6', 'count': 1} not in facets
-    assert 'PRIVATE_STORAGE' not in str(engineering)
+    assert engineering['data'][0]['storageSiglas'] == ['ab1']
     with session() as s:
         record = s.get(Record, rid)
         assert record.marc == marc
@@ -103,6 +103,8 @@ def test_repeated_and_combined_indices_count_each_record_once_and_keep_faculty_p
     response = client.get('/api/public/v1/catalog?udc=62').json()
     assert response['meta']['total'] == 1
     assert response['data'][0]['loginRequired'] is True
-    assert response['data'][0]['udc']['raw'] == ''
+    assert response['data'][0]['copies'] == {'available': 3, 'issued': 0, 'total': 3}
+    assert response['data'][0]['indicators']['availability'] == 'available'
+    assert response['data'][0]['udc']['display'] == '669.013:621.1 · 621.3'
     facets = client.get('/api/public/v1/facets').json()['udc']
     assert {'value': '621.3', 'count': 1} in facets

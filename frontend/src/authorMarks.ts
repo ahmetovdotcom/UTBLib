@@ -1,4 +1,4 @@
-export type Alphabet = 'cyrillic' | 'latin';
+export type Alphabet = 'cyrillic' | 'latin' | 'kazakh';
 export type Separator = 'auto' | 'none' | 'space' | 'hyphen';
 export type AuthorEntry = {term:string; review?:boolean; special?:boolean};
 export type AuthorTable = {alphabet:Alphabet; letter:string; page:number; start:number; entries:AuthorEntry[]};
@@ -9,6 +9,10 @@ export type LookupResult = {alphabet:Alphabet|null; letter:string; choice:Author
 // every syllable of the Latin table (source, pp. 15–16).
 export function authorKey(value:string, alphabet:Alphabet):string {
   const lower=value.toLowerCase().normalize('NFC');
+  if(alphabet==='kazakh'){
+    const order='аәбвгғдеёжзийкқлмнңоөпрстуұүфхһцчшщъыіьэюя';
+    return [...lower].map(letter=>String.fromCharCode(65+order.indexOf(letter))).join('');
+  }
   return alphabet==='latin'
     ? lower.normalize('NFD').replace(/\p{M}/gu,'').replaceAll('j','i')
     : lower.replaceAll('ё','е').replaceAll('й','и');
@@ -25,7 +29,7 @@ export function formatAuthorMark(choice:AuthorChoice, separator:Separator='auto'
   return `${choice.letter}${sep}${choice.number}`;
 }
 
-export function lookupAuthorMark(tables:AuthorTable[], value:string):LookupResult {
+export function lookupAuthorMark(tables:AuthorTable[], value:string, preferred?:Alphabet):LookupResult {
   const text=value.normalize('NFC').trim().replace(/^[«»“”"'‘’(\s]+/u,'');
   const empty:LookupResult={alphabet:null,letter:'',choice:null,message:'Введите фамилию автора или первое слово заглавия.',anchor:null};
   if(!text)return empty;
@@ -34,18 +38,28 @@ export function lookupAuthorMark(tables:AuthorTable[], value:string):LookupResul
   if(/^[\p{L}][ -]?\d/u.test(text)&&!byCode)return {...empty,message:'В этих таблицах используются двузначные номера. Например, А17 или А-17.'};
   const token=text.match(/^\p{L}+/u)?.[0]||'';
   const initial=token[0]?.toUpperCase()||'';
-  const alphabet:Alphabet|null=/^[А-ЯЁ]$/u.test(initial)?'cyrillic':/^[A-Z]$/u.test(authorKey(initial,'latin').toUpperCase())?'latin':null;
+  const alphabet:Alphabet|null=/^[ӘҒҚҢӨҰҮІҺ]$/u.test(initial)?'kazakh':/^[А-ЯЁ]$/u.test(initial)?(preferred==='kazakh'?'kazakh':'cyrillic'):/^[A-Z]$/u.test(authorKey(initial,'latin').toUpperCase())?'latin':null;
   if(!alphabet)return {...empty,message:'Для этой буквы в приложенных таблицах нет правила. Выберите знак вручную по принятой в библиотеке таблице.'};
   const letter=alphabet==='latin'?authorKey(initial,'latin').toUpperCase():initial;
   const result:LookupResult={...empty,alphabet,letter};
   if(byCode&&alphabet==='cyrillic'&&'ЁЙЪЫ'.includes(initial))return {...result,message:'Для этой буквы в таблице нет цифровых номеров.'};
   if(alphabet==='cyrillic'&&'ЁЙЪЫ'.includes(initial))return {...result,choice:{alphabet,letter:initial,number:null,term:initial,page:17},message:'По правилу 3 кириллической таблицы для этой начальной буквы используется знак без цифр.'};
   const key=authorKey(token,alphabet);
-  if(!token||(alphabet==='cyrillic'?!/^[а-я]+$/u.test(key):!/^[a-z]+$/.test(key)))
+  if(!token||(alphabet==='kazakh'?/[^А-ЯЁӘҒҚҢӨҰҮІҺ]/iu.test(token):alphabet==='cyrillic'?!/^[а-я]+$/u.test(key):!/^[a-z]+$/.test(key)))
     return {...result,message:'В слове есть буквы, не описанные в этих таблицах. Автоматическая транслитерация не применяется; уточните знак вручную.'};
   const table=tables.find(t=>t.alphabet===alphabet&&t.letter===letter);
   if(!table)return {...result,message:'Для этой начальной буквы таблицы нет. Знак можно ввести вручную.'};
   const rows=tableRows(table,alphabet==='latin'?initial.normalize('NFD').replace(/\p{M}/gu,''):initial);
+  if(alphabet==='kazakh'){
+    // OCR readings are provisional. Always require comparison with the scan.
+    const readable=rows.filter(row=>row.term);
+    const choice=byCode ? rows.find(row=>row.number===Number(byCode[1]))
+      : readable.filter(row=>authorKey(row.term,alphabet)<=key)
+        .sort((a,b)=>authorKey(a.term,alphabet)<authorKey(b.term,alphabet)?1:
+          authorKey(a.term,alphabet)>authorKey(b.term,alphabet)?-1:0)[0];
+    return {...result,choice:choice??null,anchor:choice?.number??null,
+      message:choice?'Сверьте предложенную строку и соседние строки по PDF.':'Выберите строку по исходной таблице.'};
+  }
   if(byCode){
     const row=rows.find(r=>r.number===Number(byCode[1]));
     return {...result,choice:row&&!row.review?row:null,anchor:row?.number??null,message:row?(row.review?'Строка исходного PDF неоднозначна. Сверьте её и выберите вручную.':'Найден знак в таблице.'):'Такого номера в этой таблице нет.'};

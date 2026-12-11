@@ -101,6 +101,7 @@ def project(record, types):
         'viewer': {'authenticated': False, 'canReserve': False, 'reservationEligible': False, 'activeLoan': None},
         '_id': record.id, '_languages': langs, '_isbns': [isbn_key(x) for x in v('020', 'a')], '_category': category,
         '_udc_values': udc_values,
+        'storageSiglas': list(dict.fromkeys(v('090', 'f'))),
         '_subtitle_types': {subtitle_type_key(x) for x in v('245', 'b')},
     }
     b['_search'] = ' '.join([title, f('245', 'b'), *authors, b['publisher']['name'], *v('020', 'a'),
@@ -167,19 +168,21 @@ def indicators(stock):
 
 
 def present(book, stock, full=False):
+    counts = {k: stock.get(k, 0) for k in ('available', 'issued', 'total')}
     if book.get('isFacultyWork') and not full:
-        # Stable shape for catalogue cards, but never expose full metadata publicly.
-        allowed={'id','source','title','primaryAuthor','authors','publicationYear','language','annotation','coverPath','isFacultyWork','resourceType'}
+        # Expose citation metadata while keeping the electronic edition restricted.
+        allowed={'id','source','title','primaryAuthor','authors','publicationYear','language','annotation','coverPath','isFacultyWork','resourceType',
+                 'publisher','isbn','udc','publicationPlace','editionStatement'}
         brief={k:v for k,v in book.items() if k in allowed or k.startswith('_')}
-        brief.update(loginRequired=True,publisher={'name':''},isbn={'raw':''},udc={'raw':'','display':''},
+        brief.update(loginRequired=True,
             keywords=[],subjects=[],electronicMaterials=[],
             viewer={'authenticated':False,'canReserve':False,'reservationEligible':False},
-            copies={'available':0,'issued':0,'total':0},indicators={'format':'metadata_only','availability':'no_holdings'},
-            availability={'isAvailable':False,'availableCopies':0,'issuedCopies':0,'totalCopies':0,'locations':[]})
+            copies=counts, indicators=indicators(stock),
+            availability={'isAvailable': counts['available'] > 0, 'availableCopies': counts['available'],
+                          'issuedCopies': counts['issued'], 'totalCopies': counts['total'], 'locations': []})
         return {k:v for k,v in brief.items() if not k.startswith('_')}
 
     book={**book,'loginRequired':False}
-    counts = {k: stock.get(k, 0) for k in ('available', 'issued', 'total')}
     state=indicators(stock)
     if book.get('electronicFile'):
         state['format']='hybrid' if counts['total'] else 'electronic'
@@ -328,9 +331,6 @@ def book(identifier: str, s=Depends(get_db)):
         raise HTTPException(404, 'Книга не найдена')
     data = present(found, inventory(s).get(found['_id'], {}))
     record = s.get(Record, found['_id'])
-    if record is not None:
+    if record is not None and not data['loginRequired']:
         data['bibliographicDescription'] = bibliographic_description(record.marc)
-        siglas = list(dict.fromkeys(values(record.marc, '090', 'f')))
-        if siglas and not data['loginRequired']:
-            data['storageSiglas'] = siglas
     return {'data': data, 'success': True}

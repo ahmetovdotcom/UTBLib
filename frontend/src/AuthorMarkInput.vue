@@ -13,7 +13,7 @@ const tables=ref<AuthorTable[]>([]), loading=ref(false), error=ref(''), query=re
 const alphabet=ref<Alphabet>('cyrillic'), letter=ref('А'), separator=ref<Separator>('auto');
 const chosen=ref<AuthorChoice|null>(null), verified=ref(false), open=ref(false);
 let returnFocus:HTMLElement|null=null;
-const result=computed(()=>lookupAuthorMark(tables.value,query.value));
+const result=computed(()=>lookupAuthorMark(tables.value,query.value, alphabet.value));
 const letters=computed(()=>tables.value.filter(t=>t.alphabet===alphabet.value).map(t=>t.letter));
 const table=computed(()=>tables.value.find(t=>t.alphabet===alphabet.value&&t.letter===letter.value));
 const rows=computed(()=>table.value?tableRows(table.value,table.value.letter==='I'&&/^\s*[Jj]/.test(query.value)?'J':table.value.letter):[]);
@@ -47,8 +47,11 @@ async function show(){
   returnFocus=document.activeElement as HTMLElement;
   open.value=true;dialog.value?.showModal();loading.value=true;error.value='';
   try {
-    if(!tables.value.length)tables.value=(await import('./data/authorTables.json')).default as AuthorTable[];
-    query.value='';await nextTick();query.value=props.author.trim()||props.title.trim()||props.modelValue;
+    if(!tables.value.length){
+      const [base,kazakh]=await Promise.all([import('./data/authorTables.json'),import('./data/kazakhAuthorTables.json')]);
+      tables.value=[...base.default,...kazakh.default] as AuthorTable[];
+    }
+    alphabet.value='cyrillic';query.value='';await nextTick();query.value=props.author.trim()||props.title.trim()||props.modelValue;
     loading.value=false;await nextTick();termInput.value?.focus();termInput.value?.select();await scrollToResult();
   } catch {error.value='Не удалось загрузить таблицы. Закройте окно и попробуйте ещё раз.';}
   finally {loading.value=false;}
@@ -66,7 +69,7 @@ function apply(){if(canApply.value){emit('update:modelValue',mark.value);close()
 <Teleport to="body">
 <dialog ref="dialog" class="author-table-dialog" aria-label="Подбор авторского знака" @close="closed" @contextmenu.stop @click="($event.target===dialog)&&close()">
   <div class="author-table-content">
-    <header><div><h2>Авторский знак</h2><p>Двузначные авторские таблицы Л. Б. Хавкиной</p></div><button type="button" aria-label="Закрыть авторские таблицы" @click="close">×</button></header>
+    <header><div><h2>Авторский знак</h2><p>Двузначные авторские таблицы</p></div><button type="button" aria-label="Закрыть авторские таблицы" @click="close">×</button></header>
     <p v-if="error" role="alert" class="author-warning">{{error}}</p>
     <p v-if="loading" role="status">Загрузка таблиц…</p>
     <template v-else-if="!error">
@@ -76,18 +79,18 @@ function apply(){if(canApply.value){emit('update:modelValue',mark.value);close()
       <div class="author-shortcuts"><button type="button" :disabled="!author.trim()" @click="query=author">Взять автора</button><button type="button" :disabled="!title.trim()" @click="query=title">Взять заглавие</button></div>
       <p class="author-hint">Начните с фамилии. Если автора нет — с первого слова заглавия. При выборе строки значение в карточке ещё не меняется.</p>
       <div class="author-controls">
-        <label>Таблица<select aria-label="Таблица" v-model="alphabet" @change="changeAlphabet"><option value="cyrillic">Кириллица</option><option value="latin">Латиница</option></select></label>
+        <label>Таблица<select aria-label="Таблица" v-model="alphabet" @change="changeAlphabet"><option value="cyrillic">Кириллица</option><option value="latin">Латиница</option><option value="kazakh">Казахская таблица</option></select></label>
         <label>Буква<select aria-label="Буква" v-model="letter" @change="browse"><option v-for="l in letters" :key="l" :value="l">{{l==='I'?'I / J':l}}</option></select></label>
         <label>Разделитель<select aria-label="Разделитель" v-model="separator"><option value="auto">По правилам таблицы</option><option value="none">Без разделителя</option><option value="space">Пробел</option><option value="hyphen">Дефис</option></select></label>
       </div>
-      <div class="author-result" aria-live="polite"><div><small>Авторский знак</small><strong>{{mark||'Не выбран'}}</strong></div><div><p>{{result.message}}</p><p v-if="chosen">Строка: <b>{{chosen.term}}</b> · страница {{chosen.page}}</p></div></div>
+      <div class="author-result" aria-live="polite"><div><small>Авторский знак</small><strong>{{mark||'Не выбран'}}</strong></div><div><p>{{result.message}}</p><p v-if="chosen">Строка: <b>{{chosen.term || 'См. строку в PDF'}}</b> · страница {{chosen.page}}</p></div></div>
       <div class="author-source"><span>Выберите строку таблицы</span><a :href="source" target="_blank" rel="noopener">Открыть исходный PDF ↗</a></div>
       <div class="author-table-rows" aria-label="Строки авторской таблицы">
         <button v-for="row in rows" :key="row.number!" type="button" :data-number="row.number" :class="{selected:chosen?.number===row.number&&chosen?.alphabet===row.alphabet&&chosen?.letter===row.letter}" :aria-pressed="chosen?.number===row.number&&chosen?.alphabet===row.alphabet&&chosen?.letter===row.letter" @click="select(row)">
-          <strong>{{formatAuthorMark(row,separator)}}</strong><span>{{row.term}}</span><small v-if="row.review">Сверить с PDF</small><small v-else-if="row.special">Специальный знак</small>
+          <strong>{{formatAuthorMark(row,separator)}}</strong><span>{{row.term || 'См. строку в PDF'}}</span><small v-if="row.review">Сверить с PDF</small><small v-else-if="row.special">Специальный знак</small>
         </button>
       </div>
-      <label v-if="needsVerification" class="author-verify"><input v-model="verified" type="checkbox">{{chosen?.review?'Строка в исходном PDF неоднозначна. Я сверил(а) знак по оригиналу.':'Этот специальный знак относится именно к выбранному автору или организации.'}}</label>
+      <label v-if="needsVerification" class="author-verify"><input v-model="verified" type="checkbox">{{chosen?.review?'Я сверил(а) знак по оригиналу PDF.':'Этот специальный знак относится именно к выбранному автору или организации.'}}</label>
       <p v-if="mark&&!allowed" class="author-warning">Знака «{{mark}}» нет в разрешённых значениях этого поля. Администратор может добавить его в справочник или разрешить редактирование значений в настройках поля.</p>
       <p class="author-hint">Таблицы содержат две цифры. Редкие буквы и неоднозначные строки требуют ручной проверки. Ручной ввод в карточке остаётся доступен согласно настройкам поля.</p>
       <footer><span>Сейчас в карточке: <b>{{modelValue||'не заполнено'}}</b></span><button type="button" @click="close">Отмена</button><button type="button" class="primary" :disabled="!canApply" @click="apply">Вставить{{mark?' '+mark:''}}</button></footer>

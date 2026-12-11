@@ -54,6 +54,7 @@ def test_publication_atomic_private_detail_cover_and_reading(client,monkeypatch,
             assert book['language']['code']==public_language
             if marc_language=='ruskaz': assert book['language']['codes']==['ru','kk']
             assert book['loginRequired'] is True
+            assert book['isbn']['raw']=='9786010433649'
         filtered=guest.get('/api/public/v1/catalog',params={'faculty_works_only':True,'language':public_language}).json()
         assert filtered['data'][0]['language']['code']==public_language and filtered['meta']['total']==1
         cover=guest.get(f'/api/public/v1/book-covers/{identifier}')
