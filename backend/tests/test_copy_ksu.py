@@ -126,3 +126,41 @@ def test_invalid_links_withdrawals_and_optional_fields_on_old_clients(client):
     response=client.post('/api/withdrawals',json=withdrawal(x));assert response.status_code==201,response.text
     assert report(client)['totals']['copies']==1
     assert client.put(f"/api/copies/{x['id']}",json={'version':x['version'],'inventory_number':x['inventory_number'],'barcode':x['barcode']}).status_code==409
+
+
+def test_summary_book_movements_and_inventory_form(client):
+    record = book(client)
+    entry = ksu(client, registered_on='2026-01-05')
+    removed = copy(client, record, entry)
+    copy(client, record, entry)
+    response = client.post('/api/withdrawals', json=withdrawal(removed, withdrawn_on='2026-01-06'))
+    assert response.status_code == 201, response.text
+
+    response = client.get('/api/ksu/summary-book?year=2026')
+    assert response.status_code == 200, response.text
+    result = response.json()
+    receipt = result['receipts'][0]
+    assert (receipt['label'], receipt['titles'], receipt['copies'], receipt['amount']) == ('17/2026', 1, 2, '501.00')
+    assert receipt['study_kaz'] == receipt['sector_3'] == receipt['language_kaz'] == 2
+    assert result['withdrawals'][0]['copies'] == 1
+    totals = {row['id']: row.get('copies', 0) for row in result['totals']}
+    assert totals == {'opening': 0, 'receipts': 2, 'withdrawals': 1, 'closing': 1}
+
+    inventory = client.get('/api/copies/inventory-book').json()['items']
+    row = next(row for row in inventory if row['inventory_number'] == removed['inventory_number'])
+    assert (row['ksu_number'], row['price'], row['act_number']) == ('17/2026', '250.50', 'Акт 12')
+
+    for table, layout in result['layouts'].items():
+        exported = client.get('/api/ksu/summary-book/export', params={'year': 2026, 'table': table})
+        assert exported.status_code == 200, exported.text
+        sheet = load_workbook(BytesIO(exported.content)).active
+        assert sheet.cell(1, 1).value == layout['identity'][0][1]
+        assert sheet.max_column == len(layout['identity']) + sum(len(group['cols']) for group in layout['groups'])
+        section = table.removesuffix('-more')
+        assert sheet.max_row == 2 + len(result[section])
+    exported = client.get('/api/copies/inventory-book?format=xlsx&limit=1')
+    assert exported.status_code == 200
+    sheet = load_workbook(BytesIO(exported.content)).active
+    assert sheet.max_row == len(inventory) + 2
+    assert 'F1:G1' in sheet.merged_cells
+    assert sheet.cell(1, 3).value == 'Инвентарный номер'

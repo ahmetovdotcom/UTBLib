@@ -1,17 +1,21 @@
 <script setup lang="ts">
+import {downloadWorkbook} from './downloadWorkbook';
 import {ref} from 'vue';
 import {routeText,usePageRoute} from './navigation';
 
-type Entry={inventory_number:string;title:string;record_id:number|null;status:string};
+type Entry={inventory_number:string;title:string;record_id:number|null;status:string;author:string;publication:string;registered_on:string|null;ksu_number:string;price:string|null;currency:string;checked_on:string|null;act_number:string|null;note:string};
 type InventoryResult={items:Entry[];total:number};
 
-const props=defineProps<{api:(path:string)=>Promise<InventoryResult>}>();
+const props=defineProps<{api:(path:string)=>Promise<InventoryResult>;section?:string}>();
 const emit=defineEmits<{record:[id:number]}>();
 const from=ref(''),to=ref(''),offset=ref(0),total=ref(0),rows=ref<Entry[]>([]);
 const busy=ref(false),error=ref('');
 const limit=50;
+const exporting=ref(false),exportError=ref('');
+let appliedRange='';
+const dateLabel=(value:string|null)=>value?value.split('-').reverse().join('.'):'—';
 const statuses:Record<string,string>={active:'В фонде',withdrawn:'Списан',cancelled:'Отменён'};
-const navigation=usePageRoute('inventory-book',async query=>{
+const navigation=usePageRoute(props.section||'inventory-book',async query=>{
  from.value=routeText(query,'from');
  to.value=routeText(query,'to');
  const page=Number(routeText(query,'page'));
@@ -19,6 +23,7 @@ const navigation=usePageRoute('inventory-book',async query=>{
  const params=new URLSearchParams({offset:String(offset.value),limit:String(limit)});
  if(from.value)params.set('number_from',from.value);
  if(to.value)params.set('number_to',to.value);
+ appliedRange=params.toString();
  busy.value=true;
  error.value='';
  try{
@@ -35,13 +40,23 @@ const navigation=usePageRoute('inventory-book',async query=>{
 });
 
 function search(nextOffset=0){
- const query={from:from.value.trim()||undefined,to:to.value.trim()||undefined,page:nextOffset?String(nextOffset/limit+1):undefined};
+ const query={...(props.section?{tab:'inventory',year:navigation.router?.currentRoute.value.query.year}:{}),from:from.value.trim()||undefined,to:to.value.trim()||undefined,page:nextOffset?String(nextOffset/limit+1):undefined};
  const current=navigation.router?.currentRoute.value.query;
  if(current&&Object.keys(query).every(key=>(current[key]??undefined)===query[key as keyof typeof query])){
   void navigation.refresh();
  }else{
   navigation.go(query);
  }
+}
+
+async function download(){
+ exporting.value=true;exportError.value='';
+ const params=new URLSearchParams(appliedRange);
+ params.delete('offset');params.delete('limit');
+ params.set('format','xlsx');
+ try{await downloadWorkbook('/api/copies/inventory-book?'+params,'Инвентарная книга.xlsx');}
+ catch(e){exportError.value=e instanceof Error?e.message:String(e);}
+ finally{exporting.value=false;}
 }
 
 function reset(){
@@ -52,7 +67,7 @@ function reset(){
 
 function turnPage(nextOffset:number){
  const query=navigation.router?.currentRoute.value.query;
- navigation.go({from:query?.from,to:query?.to,page:nextOffset?String(nextOffset/limit+1):undefined});
+ navigation.go({...(props.section?{tab:'inventory',year:query?.year}:{}),from:query?.from,to:query?.to,page:nextOffset?String(nextOffset/limit+1):undefined});
 }
 </script>
 
@@ -64,17 +79,24 @@ function turnPage(nextOffset:number){
   <label>Номер до<input v-model="to" inputmode="numeric" pattern="[0-9]{1,100}" maxlength="100" placeholder="100"></label>
   <button type="submit" class="primary" :disabled="busy">Найти</button>
   <button type="button" :disabled="busy" @click="reset">Сбросить</button>
+  <button type="button" :disabled="busy||exporting||!!error" @click="download">{{exporting?'Подготовка…':'Скачать Excel'}}</button>
  </form>
+ <p v-if="exportError" role="alert">{{exportError}}</p>
  <p v-if="error" role="alert">{{ error }}</p>
  <p v-else-if="busy" role="status">Загрузка…</p>
  <p v-else-if="!rows.length" role="status">Экземпляры не найдены.</p>
  <div v-if="rows.length" class="card table-wrap">
   <table>
-   <thead><tr><th scope="col">Инвентарный номер</th><th scope="col">Название</th><th scope="col">Статус</th></tr></thead>
+   <thead>
+    <tr><th rowspan="2">Дата записи</th><th rowspan="2">№ записи в КСУБФ</th><th rowspan="2">Инвентарный номер</th><th rowspan="2">Автор и заглавие</th><th rowspan="2">Место и год издания</th><th colspan="2">Цена</th><th rowspan="2">Отметка о проверке</th><th rowspan="2">№ акта выбытия</th><th rowspan="2">Примечание</th><th rowspan="2">Статус</th></tr>
+    <tr><th scope="col">Целая часть</th><th scope="col">Дробная часть</th></tr>
+   </thead>
    <tbody>
     <tr v-for="row in rows" :key="row.inventory_number">
-     <td>{{ row.inventory_number }}</td>
-     <td><button v-if="row.record_id" class="record-title" @click="emit('record',row.record_id)">{{ row.title }}</button><span v-else>{{ row.title }}</span></td>
+     <td>{{ dateLabel(row.registered_on) }}</td><td>{{ row.ksu_number || '—' }}</td><td>{{ row.inventory_number }}</td>
+     <td><span v-if="row.author">{{ row.author }} · </span><button v-if="row.record_id" class="record-title" @click="emit('record',row.record_id)">{{ row.title }}</button><span v-else>{{ row.title }}</span></td>
+     <td>{{ row.publication || '—' }}</td><td>{{ row.price ? row.price.split('.')[0]+' '+row.currency : '—' }}</td><td>{{ row.price?.split('.')[1] || '—' }}</td>
+     <td>{{ dateLabel(row.checked_on) }}</td><td>{{ row.act_number || '—' }}</td><td>{{ row.note || '—' }}</td>
      <td>{{ statuses[row.status] || row.status }}</td>
     </tr>
    </tbody>

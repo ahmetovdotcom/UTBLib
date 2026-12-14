@@ -159,6 +159,19 @@ def make_router(auth,db):
             items.append({**copy_output(c,line,receipt),'title':' '.join(sorted(vals(r.marc,'245','a')))})
         return {'entry':entry_output(e),'total':total,'items':items}
 
+    @router.get('/summary-book')
+    def get_summary_book(year: int = Query(..., ge=1900, le=9999), s=Depends(db)):
+        from .summary_book import summary_book
+        return summary_book(s, year)
+
+    @router.get('/summary-book/export')
+    def export_summary_book(
+        table: Literal['receipts','receipts-more','withdrawals','withdrawals-more','totals','totals-more'],
+        year: int = Query(..., ge=1900, le=9999), s=Depends(db),
+    ):
+        from .summary_book import summary_workbook
+        return summary_workbook(s, year, table)
+
     @router.get('/report')
     def get_report(year:int=Query(...,ge=1900,le=9999),s=Depends(db)):return report(s,year)
 

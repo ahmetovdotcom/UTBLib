@@ -1,12 +1,13 @@
 """Audited stock movements; all mutation paths lock receipt before its copies."""
 from datetime import date, datetime
+from typing import Literal
 from zoneinfo import ZoneInfo
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
 from pydantic import Field, field_validator, model_validator
 from sqlalchemy import case, select, func, tuple_
-from .db import Acquisition, AcquisitionLine, AcquisitionHistory, Copy, CopyHistory, Withdrawal, Record
+from .db import Acquisition, AcquisitionLine, AcquisitionHistory, Copy, CopyHistory, Withdrawal, Record, KsuEntry
 from .acquisitions import Strict, LineInput, digest, lock_request, receipt_output, copy_output
 
 class Operation(Strict):
@@ -175,6 +176,7 @@ def make_router(auth,db):
         number_to: str | None = Query(None, pattern=r'^[0-9]{1,100}$'),
         offset: int = Query(0, ge=0),
         limit: int = Query(50, ge=1, le=100),
+        format: Literal["json", "xlsx"] = "json",
         s=Depends(db),
     ):
         number = Copy.inventory_number
@@ -199,22 +201,43 @@ def make_router(auth,db):
 
         total = s.scalar(select(func.count()).select_from(Copy).where(*filters))
         record_id = func.coalesce(Copy.record_id, AcquisitionLine.record_id)
-        rows = s.execute(
-            select(number, Copy.status, Record, AcquisitionLine.title_snapshot)
+        statement = (
+            select(Copy, Record, AcquisitionLine, Acquisition, KsuEntry, Withdrawal.act_number)
             .outerjoin(AcquisitionLine, Copy.line_id == AcquisitionLine.id)
             .outerjoin(Record, Record.id == record_id)
+            .outerjoin(Acquisition, Acquisition.id == AcquisitionLine.acquisition_id)
+            .outerjoin(KsuEntry, KsuEntry.id == Copy.ksu_entry_id)
+            .outerjoin(Withdrawal, Withdrawal.copy_id == Copy.id)
             .where(*filters)
             .order_by(case((numeric, 0), else_=1),
                       case((numeric, func.length(digits))),
                       case((numeric, digits)), number)
-            .offset(offset).limit(limit)
         )
-        return {'total': total, 'items': [
-            {'inventory_number': number, 'status': status,
-             'record_id': record.id if record else None,
-             'title': title(record) if record else snapshot or 'Без заглавия'}
-            for number, status, record, snapshot in rows
-        ]}
+        rows = s.execute(statement.offset(offset).limit(limit) if format == "json" else statement.execution_options(yield_per=500))
+        from .public_catalog import values
+
+        items = []
+        for copy, record, line, receipt, entry, act in rows:
+            marc = record.marc if record else {}
+            place = values(marc, '260', 'a') or values(marc, '264', 'a')
+            year = values(marc, '260', 'c') or values(marc, '264', 'c')
+            price = line.unit_price if line else copy.unit_price
+            items.append({
+                'inventory_number': copy.inventory_number, 'status': copy.status,
+                'record_id': record.id if record else None,
+                'title': title(record) if record else (line.title_snapshot if line else 'Без заглавия'),
+                'author': ' · '.join(values(marc, '100', 'a') or values(marc, '700', 'a')),
+                'publication': ', '.join([*place, *year]),
+                'registered_on': entry.registered_on if entry else (receipt.received_on if receipt else copy.received_on),
+                'ksu_number': f'{entry.number}/{entry.year}' if entry else '',
+                'price': f'{price:.2f}' if price is not None else None,
+                'currency': line.currency if line else copy.currency,
+                'checked_on': copy.checked_on, 'act_number': act, 'note': copy.note,
+            })
+        if format == 'xlsx':
+            from .summary_book import inventory_workbook
+            return inventory_workbook(items)
+        return {'total': total, 'items': items}
 
     @router.get('/copies/lookup')
     def lookup(inventory_number:str=Query(min_length=1,max_length=100),s=Depends(db)):
