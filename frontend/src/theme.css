@@ -99,3 +99,6 @@ body{background:var(--canvas)}
 }
 
 .catalog-row-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+
+.brand .oqi-brand-icon{background:#fff;overflow:hidden}
+.oqi-brand-icon img{display:block;width:82%;height:auto;max-width:none;transform:translateY(-3%) scale(1.22)}
