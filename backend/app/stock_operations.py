@@ -172,6 +172,8 @@ def make_router(auth,db):
 
     @router.get('/copies/inventory-book')
     def inventory_book(
+        exact_number: str | None = Query(None, min_length=1, max_length=100),
+        gaps: bool = False,
         number_from: str | None = Query(None, pattern=r'^[0-9]{1,100}$'),
         number_to: str | None = Query(None, pattern=r'^[0-9]{1,100}$'),
         offset: int = Query(0, ge=0),
@@ -198,6 +200,30 @@ def make_router(auth,db):
             filters.append(numeric_key >= bound(number_from))
         if number_to is not None:
             filters.append(numeric_key <= bound(number_to))
+
+        if exact_number is not None:
+            if gaps or number_from is not None or number_to is not None:
+                raise HTTPException(422, 'Для точного поиска укажите только один номер.')
+            filters.append(number == exact_number.strip())
+
+        if gaps:
+            if number_from is None or number_to is None or format != 'json':
+                raise HTTPException(422, 'Для просмотра пропусков укажите обе границы диапазона.')
+            occupied = s.scalars(
+                select(digits).where(*filters)
+                .order_by(func.length(digits), digits).execution_options(yield_per=1000)
+            )
+            next_free = int(number_from)
+            last = int(number_to)
+            ranges = []
+            for value in occupied:
+                used = int(value)
+                if used > next_free:
+                    ranges.append({'from': str(next_free), 'to': str(used - 1)})
+                next_free = max(next_free, used + 1)
+            if next_free <= last:
+                ranges.append({'from': str(next_free), 'to': str(last)})
+            return {'total': len(ranges), 'items': [], 'gaps': ranges[offset:offset + limit]}
 
         total = s.scalar(select(func.count()).select_from(Copy).where(*filters))
         record_id = func.coalesce(Copy.record_id, AcquisitionLine.record_id)
