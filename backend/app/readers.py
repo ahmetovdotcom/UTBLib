@@ -325,6 +325,15 @@ def make_router(auth,db):
                 'brand':os.getenv('READER_TICKET_BRAND','Kazakh University of Technology and Business named after K. Kulazhanov'),
                 'library_name':os.getenv('LIBRARY_NAME','Библиотека КазУТБ'),
                 'has_photo':s.get(ReaderPhoto,id) is not None}
+    @router.get('/api/visits/search')
+    def visit_search(q:str=Query(min_length=2,max_length=150),s=Depends(db),user=Depends(auth)):
+        rate_limit(s,user.id,'lookup',180)
+        fields = (Reader.full_name, Reader.ticket_number, Reader.barcode)
+        matches = reader_matches(s, q, fields, 51)
+        keys = ('id','full_name','ticket_number','barcode','category','study_group','department','status','block_reason')
+        return {'items':[{key:getattr(reader,key) for key in keys} for reader in matches[:50]],
+                'truncated':len(matches)>50}
+
     @router.get('/api/visits/lookup')
     def visit_lookup(code:str=Query(min_length=1,max_length=100),s=Depends(db),user=Depends(auth)):
         rate_limit(s,user.id,'lookup',180); r=lookup(s,code)

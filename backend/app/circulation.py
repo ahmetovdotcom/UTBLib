@@ -4,7 +4,7 @@ from fastapi import APIRouter,Depends,Query,HTTPException,Request
 from sqlalchemy import select,func,or_
 from .db import User,Record,Copy,Withdrawal
 from .reader_models import Reader,Branch
-from .reader_core import rate_limit,local_bounds
+from .reader_core import rate_limit,local_bounds,reader_matches
 from .security import require,has
 from .circulation_models import *
 from .circulation_schemas import *
@@ -49,10 +49,10 @@ def make_router(auth,db):
          'date':day,'week_from':week_from,'scope':'own' if own else 'all'}
     @router.get('/readers')
     def find_readers(q:str=Query(min_length=1,max_length=150),s=Depends(db),user=Depends(auth)):
-        rate_limit(s,user.id,'circulation-lookup',180);value=q.strip();pattern='%'+value.replace('%','\\%').replace('_','\\_')+'%'
+        rate_limit(s,user.id,'circulation-lookup',180)
         fields=[Reader.full_name,Reader.ticket_number,Reader.barcode,Reader.email]
         if has(user,'readers.personal_data.view'):fields.append(Reader.iin)
-        found=list(s.scalars(select(Reader).where(or_(*(f.ilike(pattern,escape='\\') for f in fields))).order_by(Reader.full_name,Reader.id).limit(21)))
+        found=reader_matches(s,q,fields,21)
         return {'items':[{k:getattr(r,k) for k in ('id','full_name','ticket_number','barcode','category','study_group','department','status')} for r in found[:20]],'truncated':len(found)>20}
     @router.get('/readers/{id}')
     def reader_summary(id:int,s=Depends(db)):

@@ -59,6 +59,17 @@ def audit(s,action,actor=None,reader=None,**details):
     # Only call with metadata/field names, never values of personal fields.
     s.add(ReaderAudit(action=action,actor_id=actor,reader_id=reader,details=details))
 
+def reader_matches(s, value, fields, limit):
+    value = value.strip()
+    if not value:
+        return []
+    pattern = '%' + value.replace('!', '!!').replace('%', '!%').replace('_', '!_') + '%'
+    return list(s.scalars(
+        select(Reader).where(or_(*(field.ilike(pattern, escape='!') for field in fields)))
+        .order_by(Reader.full_name, Reader.id).limit(limit)
+    ))
+
+
 def lookup(s,code,lock=False):
     code=code.strip().lower()
     if not code or len(code)>100: raise HTTPException(422,'Введите номер билета или штрихкод (до 100 символов)')
