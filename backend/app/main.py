@@ -93,12 +93,26 @@ def check_type(body):
     if errors: raise HTTPException(422,errors)
     return config
 
+BOOK_CLASSIFICATION_FIELDS = {('952', 'c'), ('245', 'b')}
+
+
+def locked_book_vocabulary(t, tag, code):
+    return t is not None and t.name == 'Книга' and (tag, code) in BOOK_CLASSIFICATION_FIELDS
+
+
 def save_type(body,s,id=None):
     config=check_type(body)
     t=s.get(DocumentType,id) if id else DocumentType()
     if t is None: raise HTTPException(404,'Type not found')
     from .catalog_vocabularies import configure,seed_literature
-    t.name=body.name.strip(); t.config=configure(config) if not id else config; s.add(t)
+    t.name=body.name.strip()
+    config=configure(config) if not id else config
+    for field in config:
+        for tag, code in BOOK_CLASSIFICATION_FIELDS:
+            if field['tag']==tag and locked_book_vocabulary(t,tag,code):
+                field.setdefault('vocabularies', {})[code]={'auto_add':False,'allow_edit':False}
+    t.config=config
+    s.add(t)
     try:
         if not id and any(c['tag']=='952' for c in config):
             s.flush();seed_literature(s,t)
@@ -261,6 +275,7 @@ def vocabulary(id:int,s=Depends(db)):
 def create_entry(id:int,tag:str,code:str,body:VocabularyEntryInput,s=Depends(db)):
     t=s.get(DocumentType,id)
     if t is None: raise HTTPException(404,'Type not found')
+    if locked_book_vocabulary(t,tag,code): raise HTTPException(422,'Справочник закрыт для изменений')
     if (tag,code)==('097','b'): raise HTTPException(422,'Список операторов формируется из пользователей системы')
     if not any(c['tag']==tag and code in c.get('vocabularies',{}) for c in t.config): raise HTTPException(422,'Сначала сохраните настройку справочника для этой строки')
     if not normalized(body.value): raise HTTPException(422,'Введите непустое значение')
@@ -269,6 +284,7 @@ def create_entry(id:int,tag:str,code:str,body:VocabularyEntryInput,s=Depends(db)
 def delete_entry(id:int,entry_id:int,s=Depends(db)):
     e=s.get(VocabularyEntry,entry_id)
     if e is None or e.type_id!=id: raise HTTPException(404,'Значение не найдено')
+    if locked_book_vocabulary(s.get(DocumentType,id),e.tag,e.code): raise HTTPException(422,'Справочник закрыт для изменений')
     s.delete(e);s.commit()
 
 from .marcsql import parse_item, fingerprint

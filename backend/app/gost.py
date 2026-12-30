@@ -94,7 +94,7 @@ def describe(marc,kind='single'):
         if not title_first:
             name=sub(main_author,'a')[0].rstrip(' ,;/')
             formatted=initials_first(name)
-            names=[formatted] if formatted!=name else []
+            names=[formatted]
         if names:
             # An existing leading author statement can use different spacing.
             # Normalize only for comparison and keep the remaining groups verbatim.
@@ -105,7 +105,7 @@ def describe(marc,kind='single'):
             recorded_keys={name_key(name) for name in group.split(',')} | {name_key(group)}
             if not author_keys.issubset(recorded_keys):
                 responsibility=element(', '.join(names),responsibility,' ; ')
-                inferred_responsibility=not title_first
+                inferred_responsibility=not title_first and formatted!=name
             elif len(names)==1 and SURNAME_FIRST.fullmatch(group):
                 responsibility=initials_first(group)+responsibility[len(first_group):]
     if responsibility: title=element(title,responsibility,' / ')

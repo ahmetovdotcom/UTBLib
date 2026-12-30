@@ -38,6 +38,10 @@ def isbn_key(value):
     return re.sub(r'[^0-9X]', '', value.upper())
 
 
+def specialty_key(value):
+    return sha256(value.strip().encode()).hexdigest()[:16]
+
+
 def subtitle_type_key(value):
     normalized = unicodedata.normalize('NFC', ' '.join(value.split()).strip(' .:;/').casefold())
     return 'subtitle_' + sha256(normalized.encode()).hexdigest()[:16]
@@ -102,6 +106,7 @@ def project(record, types):
         '_id': record.id, '_languages': langs, '_isbns': [isbn_key(x) for x in v('020', 'a')], '_category': category,
         '_udc_values': udc_values,
         'storageSiglas': list(dict.fromkeys(v('090', 'f'))),
+        '_specialties': {specialty_key(x): x for x in v('952', 'j')},
         '_subtitle_types': {subtitle_type_key(x) for x in v('245', 'b')},
     }
     b['_search'] = ' '.join([title, f('245', 'b'), *authors, b['publisher']['name'], *v('020', 'a'),
@@ -194,6 +199,7 @@ def present(book, stock, full=False):
 
 class Search(BaseModel):
     faculty_works_only: bool = False
+    print_list: bool = False
     q: str = Field('', max_length=255)
     title: str = Field('', max_length=255)
     author: str = Field('', max_length=255)
@@ -212,6 +218,7 @@ class Search(BaseModel):
     physical_only: bool = False
     material_type: str = Field('all', pattern='^(all|physical|digital|archive)$')
     resource_type: str = Field('', max_length=1024)
+    specialty: str = Field('', max_length=4096)
     category: str = Field('', max_length=255)
     branch: str = Field('', max_length=255)
     fund: str = Field('', max_length=255)
@@ -228,6 +235,7 @@ def search(s, p):
     stock = inventory(s)
     rows = []
     split = lambda value: {x.strip() for x in value.split(',') if x.strip()}
+    requested_specialties = split(p.specialty)
     requested_types = split(p.resource_type)
     subtitle_filters = {key for key in requested_types if key.startswith('subtitle_')}
     if subtitle_filters:
@@ -255,6 +263,7 @@ def search(s, p):
         if p.format=='electronic' and (not electronic or c.get('total')): continue
         if p.format=='hybrid' and (not electronic or not c.get('total')): continue
         if p.resource_type and b['resourceType'] not in requested_types and not requested_types.intersection(b['_subtitle_types']): continue
+        if requested_specialties and not requested_specialties.intersection(b['_specialties']): continue
         if p.category and b['_category'] not in split(p.category): continue
         branches = {x['servicePoint']['code'] for x in c.get('locations', [])}
         if p.branch and not branches.intersection(split(p.branch)): continue
@@ -273,6 +282,22 @@ def search(s, p):
         rows.sort(key=lambda b: (-stock.get(b['_id'], {}).get('issues', 0), b['title']['display'].casefold(), b['_id']))
     else:
         rows.sort(key=lambda b: ((b['primaryAuthor'] if p.sort == 'author' else b['title']['display']).casefold(), b['_id']))
+    if p.print_list:
+        descriptions = {}
+        ids = [book['_id'] for book in rows]
+        for start in range(0, len(ids), 500):
+            records = s.execute(select(Record.id, Record.marc).where(Record.id.in_(ids[start:start + 500])))
+            for record_id, marc in records:
+                descriptions[record_id] = (
+                    bibliographic_description(marc),
+                    ' · '.join(values(marc, '090', 'x')),
+                )
+        return {'data': [
+            {'citation': descriptions.get(book['_id'], ('', ''))[0] or book['title']['display'],
+             'authorMark': descriptions.get(book['_id'], ('', ''))[1], 'udc': book['udc']}
+            for book in rows
+        ], 'meta': {'total': len(rows)}}
+
     offset = (p.page - 1) * p.limit
     pages = max(1, (len(rows) + p.limit - 1) // p.limit)
     return {'data': [present(b, stock.get(b['_id'], {})) for b in rows[offset:offset + p.limit]],
@@ -294,7 +319,11 @@ def facets(faculty_works_only:bool=False,s=Depends(get_db)):
     subtitle_counts = Counter(key for b in books for key in b['_subtitle_types'])
     subtitle_facets = [{'value': key, 'label': label, 'count': subtitle_counts[key], 'group': 'subtitle'}
                        for key, label in subtitle_types(s).items()]
-    return {'resource_types': count(b['resourceType'] for b in books) + subtitle_facets,
+    specialty_labels = {key: label for book in books for key, label in book['_specialties'].items()}
+    specialties = count(key for book in books for key in book['_specialties'])
+    for row in specialties:
+        row['label'] = specialty_labels[row['value']]
+    return {'specialties': specialties, 'resource_types': count(b['resourceType'] for b in books) + subtitle_facets,
             'languages': count(x for b in books for x in b['_languages']),
             'categories': count(b['_category'] for b in books), 'funds': [],
             'branches': [{'value': code, 'label': name, 'count': sum(any(l['servicePoint']['code'] == code for l in c['locations']) for c in stock.values())}

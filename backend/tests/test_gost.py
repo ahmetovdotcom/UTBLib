@@ -11,10 +11,17 @@ def test_description_order_and_punctuation():
     assert result['text']=='Книга / И. И. Иванов. — Москва : Издатель, 2020. — 120 с. — ISBN 978-5-00000-000-0. — Текст : непосредственный.'
     assert result['requires_review'] is True
     assert not result['issues']
-def test_author_not_fabricated_as_responsibility():
-    result=describe(marc(field('245',a='Книга'),field('100',a='Иванов, Иван')))
-    assert 'Иванов' not in result['text']
-    assert any(x['code']=='responsibility' for x in result['issues'])
+def test_full_author_name_is_used_when_responsibility_is_blank():
+    author=field('100',a='Жусупов, Сабит')
+    publication=field('260',a='Алматы',b='Arna-b',c='2008')
+    expected='Жусупов, Сабит. Политическая аналитика исследования : монография / Жусупов, Сабит. — Алматы : Arna-b, 2008.'
+    for responsibility in ('', 'Жусупов, Сабит'):
+        result=describe(marc(author,field('245',a='Политическая аналитика исследования',b='монография',c=responsibility),publication))
+        assert result['record_text']==expected
+    title=field('245',a='Политическая аналитика исследования',b='монография',c='Жуманова, Б. К.')
+    result=describe(marc(author,title,publication))
+    assert result['record_text']==expected.replace('/ Жусупов, Сабит.', '/ Жусупов, Сабит ; Жуманова, Б. К.')
+
 def test_component_requires_host_and_preserves_local_fields_outside_output():
     result=describe(marc(field('245',a='Статья',c='Автор',z='Текст : непосредственный'),field('773',t='Журнал',g='2020. — № 1. — С. 2–5'),field('952',d='Факультет')),'component')
     assert ' // Журнал' in result['text']
