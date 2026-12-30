@@ -116,6 +116,7 @@ class Copy(Base):
     inventory_number: Mapped[str]=mapped_column(String(100),unique=True)
     barcode: Mapped[str]=mapped_column(String(100),unique=True)
     sigla: Mapped[str]=mapped_column(String(255))
+    college_confirmed_at: Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
     checked_on: Mapped[date|None]=mapped_column(Date,nullable=True)
     note: Mapped[str]=mapped_column(Text,default='')
     version: Mapped[int]=mapped_column(Integer,default=1)

@@ -118,11 +118,32 @@ function localError(detail:unknown):string{
  for(const [a,b] of Object.entries(map))s=s.replaceAll(a,b);
  return s.replace(/indicator (\d) must be one ASCII character/g,'индикатор $1 должен содержать один символ ASCII').replace(/control field must have only value/g,'контрольное поле должно содержать только значение').replace(/data field needs subfields, not value/g,'поле должно содержать подполя вместо одного значения').replace(/invalid indicator (\d):/g,'недопустимое значение индикатора $1:').replace(/expected (\d+) characters/g,'необходимо $1 символов');
 }
-async function api(path:string,method='GET',body?:unknown){const r=await fetch('/api'+path,{method,credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf.value},body:body===undefined?undefined:JSON.stringify(body)});if(r.status===204)return null;const data=await r.json();if(!r.ok){if(r.status===401&&path!=='/auth/login'){signedOut();}throw Object.assign(Error(localError(data.detail)),{status:r.status,usage:data.usage});}return data;}
+async function api(path:string,method='GET',body?:unknown){const r=await fetch('/api'+path,{method,credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf.value},body:body===undefined?undefined:JSON.stringify(body)});if(r.status===204)return null;const data=await r.json();if(!r.ok){if(r.status===401&&!['/auth/login','/college-login'].includes(path)){signedOut();}throw Object.assign(Error(localError(data.detail)),{status:r.status,usage:data.usage});}return data;}
 function signedOut(){q.value='';filterType.value=0;searchConditions.value=[];searchMatch.value='all';advancedOpen.value=false;appliedSearch.value=emptyCatalogSearch();offset.value=0;connected.value=false;currentUser.value=null;csrf.value='';editor.value=null;pendingRecord.value=null;records.value=[];menu.value=null;rawOpen.value=false;deleteTarget.value=null;setUserScope(null);clearNavigationMemory();message.value='Войдите с логином и паролем.';}
 async function logout(){if(dirty.value&&!window.confirm('Выйти без сохранения изменений записи?'))return;await run(async()=>{await api('/auth/logout','POST');signedOut();});}
+const collegeWorkspace=ref(false);
+const collegeDialog=ref<HTMLDialogElement|null>(null);
+const collegeCopyRows=ref<{id:number;inventory_number:string;status:string;college_confirmed_at:string|null}[]>([]);
+const collegeOffset=ref(0), collegeTotal=ref(0);
+async function loadCollegeCopies(recordId:number,offset=0){
+ const data=await api('/records/'+recordId+'/copies?offset='+offset);
+ collegeCopyRows.value=data.items;
+ collegeOffset.value=offset;
+ collegeTotal.value=data.count??data.total;
+}
+async function openCollegeConfirmation(recordId:number){
+ await run(async()=>{await loadCollegeCopies(recordId);collegeDialog.value?.showModal();});
+}
+async function confirmCollegeCopy(copyId:number,undo=false){
+ await run(async()=>{
+  const data=await api('/copies/'+copyId+'/confirm-college'+(undo?'?undo=true':''),'POST');
+  const row=collegeCopyRows.value.find(item=>item.id===copyId);
+  if(row)row.college_confirmed_at=data.college_confirmed_at;
+ });
+}
 async function loadSession(data:any){
- currentUser.value=data.user;csrf.value=data.csrf_token;setUserScope(data.user.id);
+ collegeWorkspace.value=data.workspace==='college';
+ currentUser.value=data.user;csrf.value=data.csrf_token;setUserScope(data.workspace==='college' ? `college:${data.user.id}` : data.user.id);
  try{pendingRecord.value=JSON.parse(authStorage.getItem('pending-record')||'null');}catch{pendingRecord.value=null;}
  if(can('catalog.view')){const d=await api('/dictionary');dictionary.value=d.fields;localFields.value=d.local_fields||[];defaultConfig.value=d.default_config||[];types.value=await api('/types');selectProfile(types.value[0]);await search();}
  editor.value=null;connected.value=true;
@@ -131,7 +152,10 @@ async function loadSession(data:any){
 }
 async function restoreSession(){try{await loadSession(await api('/auth/me'));}catch{signedOut();}}
 async function run(fn:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';message.value='';try{await fn();}catch(e){error.value=e instanceof Error?e.message:String(e);}finally{busy.value=false;}}
-async function login(){await run(async()=>{const data=await api('/auth/login','POST',{username:username.value,password:password.value});password.value='';await loadSession(data);});}
+async function login(){await run(async()=>{
+ const college=username.value.trim().toLowerCase().startsWith('college.');
+ const path=college?'/college-login':'/auth/login';
+ const data=await api(path,'POST',{username:username.value,password:password.value});password.value='';await loadSession(data);});}
 function authorSource(tag:string){return editor.value?.marc.fields.find(f=>f.tag===tag)?.subfields?.find(s=>s.code==='a')?.value||'';}
 function vocabSettings(f:MF,code:string){if(f.tag==='097'&&code==='b')return {auto_add:false,allow_edit:true};return activeType.value?.config.find(c=>c.tag===f.tag)?.vocabularies?.[code];}
 function vocabEntries(f:MF,code:string){return vocabularyEntries.value.filter(e=>e.tag===f.tag&&e.code===code);}
@@ -284,7 +308,7 @@ onUnmounted(removeAccessGuard);
 <div class="card table-wrap"><div class="table-footer" role="navigation" aria-label="Страницы каталога сверху"><span>Страница {{Math.floor(offset/50)+1}}</span><div><button :disabled="offset===0||busy" @click="changeCatalogPage(-50)">← Назад</button><button :disabled="records.length<50||busy" @click="changeCatalogPage(50)">Далее →</button></div></div><table class="catalog-table"><thead><tr><th>Документ</th><th>Автор</th><th>Тип документа</th><th>УДК</th><th><span class="sr-only">Действия</span></th></tr></thead><tbody><tr v-for="r in records" :key="r.id"><td><button class="record-title" @click="edit(r)"><span class="document-icon">▤</span>{{title(r)}}</button></td><td>{{author(r)}}</td><td><span class="pill">{{types.find(t=>t.id===r.type_id)?.name}}</span></td><td class="muted">{{udc(r)}}</td><td><div class="catalog-row-actions"><CopyDescription :record-id="r.id!" :api="api" /><button v-if="can('catalog.delete')" class="danger-link" :disabled="busy" :aria-label="'Удалить запись №'+r.id" @click="deleteTarget=r">Удалить</button></div></td></tr></tbody></table><div class="empty" v-if="!records.length"><span>▤</span><h2>{{hasSearch?'Записи не найдены':'Здесь появятся ваши записи'}}</h2><p>{{hasSearch?'Измените условия поиска или сбросьте фильтры.':'Создайте описание документа или измените условия поиска.'}}</p><button v-if="can('catalog.edit')" @click="startRecord">Создать первую запись</button></div><div class="table-footer"><span>{{records.length?'Показаны записи '+(offset+1)+'–'+(offset+records.length):'Нет записей'}}</span><div><button :disabled="offset===0||busy" @click="changeCatalogPage(-50)">← Назад</button><button :disabled="records.length<50||busy" @click="changeCatalogPage(50)">Далее →</button></div></div></div>
 </section>
 <section v-if="page==='catalog'&&editor" class="editor">
-<div class="page-heading"><div><button class="back-link" @click="closeEditor">← Вернуться к списку</button><h1>{{editor.id?'Редактирование записи':'Новая запись'}}</h1><p>{{editor.id?'Запись № '+editor.id+' · ':''}}<span :class="{'unsaved':dirty}">{{dirty?'Есть несохранённые изменения':'Рабочий лист готов к заполнению'}}</span></p></div><div class="record-actions"><BookPhotos v-if="!rawOpen&&can('catalog.edit')" :key="String(editor.id||'new')+':'+editor.type_id" :api="api" :fields="editor.marc.fields" :type-id="editor.type_id" :record-id="editor.id" @insert="applyPhotos" /><CopyDescription :key="editor.id||'new'" :record-id="editor.id" :marc="cleanRecord(editor).marc" :kind="gostKind" :api="api" :disabled="busy||rawOpen" label="Копировать библ. запись" /><IsbnLookup v-if="!editor.id&&!rawOpen&&can('catalog.edit')" :api="api" :fields="editor.marc.fields" @insert="applyIsbn" /><button v-if="editor.id&&can('catalog.delete')" class="danger-link" :disabled="busy" @click="deleteTarget=editor">Удалить запись</button><button v-if="can('catalog.edit')" class="primary" :disabled="busy||rawOpen||publicationLoading" @click="saveRecord">✓ Сохранить запись</button></div></div>
+<div class="page-heading"><div><button class="back-link" @click="closeEditor">← Вернуться к списку</button><h1>{{editor.id?'Редактирование записи':'Новая запись'}}</h1><p>{{editor.id?'Запись № '+editor.id+' · ':''}}<span :class="{'unsaved':dirty}">{{dirty?'Есть несохранённые изменения':'Рабочий лист готов к заполнению'}}</span></p></div><div class="record-actions"><BookPhotos v-if="!rawOpen&&can('catalog.edit')" :key="String(editor.id||'new')+':'+editor.type_id" :api="api" :fields="editor.marc.fields" :type-id="editor.type_id" :record-id="editor.id" @insert="applyPhotos" /><CopyDescription :key="editor.id||'new'" :record-id="editor.id" :marc="cleanRecord(editor).marc" :kind="gostKind" :api="api" :disabled="busy||rawOpen" label="Копировать библ. запись" /><IsbnLookup v-if="!editor.id&&!rawOpen&&can('catalog.edit')" :api="api" :fields="editor.marc.fields" @insert="applyIsbn" /><button v-if="editor.id&&can('catalog.delete')" class="danger-link" :disabled="busy" @click="deleteTarget=editor">Удалить запись</button><button v-if="editor.id&&collegeWorkspace&&can('copies.edit')" type="button" :disabled="busy||rawOpen" @click="openCollegeConfirmation(editor.id)">Подтвердить наличие в колледже</button><button v-if="can('catalog.edit')" class="primary" :disabled="busy||rawOpen||publicationLoading" @click="saveRecord">✓ Сохранить запись</button></div></div>
 <div v-if="editor.id" class="record-tabs"><button :class="{active:recordTab==='description'}" @click="recordSection('description')">Описание документа</button><button :class="{active:recordTab==='holdings'}" @click="recordSection('holdings')">Экземпляры</button></div>
 <HoldingsPanel v-if="editor.id&&recordTab==='holdings'" :canEdit="can('copies.edit')" :recordId="editor.id" :title="title(editor)" :api="api" />
 <section v-if="!can('catalog.edit')&&recordTab==='description'" class="card table-wrap"><p class="profile-note">Режим просмотра</p><PrimarySpecialties :record="editor" readonly /><table><thead><tr><th>Код</th><th>Поле</th><th>Значение</th></tr></thead><tbody><template v-for="f in cleanRecord(editor).marc.fields"><tr v-if="f.value!==undefined"><td>{{f.tag}}</td><td>{{fieldLabel(f.tag)}}</td><td>{{f.value}}</td></tr><tr v-for="s in f.subfields"><td>{{f.tag}}${{s.code}}</td><td>{{sfLabel(f,s)}}</td><td>{{s.value}}</td></tr></template></tbody></table></section>
@@ -341,6 +365,27 @@ onUnmounted(removeAccessGuard);
 </main></div></div>
 <div v-if="menu" class="context-menu" role="menu" :style="{left:menu.x+'px',top:menu.y+'px'}" @click.stop><div class="menu-title">{{menu.field.tag}}{{menu.sub?'$'+menu.sub.code:''}} · {{menu.sub?'Подполе':'Поле'}}</div><button role="menuitem" :disabled="!canRepeat()" @click="duplicate">⧉ Дублировать {{menu.sub?'подполе':'поле'}}<small v-if="!canRepeat()">Повторение не допускается</small></button><button v-if="repeatablePrimary()" role="menuitem" @click="duplicatePrimary">⧉ Дублировать значение ${{repeatablePrimary()!.code}}</button><button role="menuitem" :disabled="!canRemove()" @click="remove">× Удалить {{menu.sub?'подполе':'поле'}}<small v-if="!canRemove()">Обязательная строка</small></button><button v-if="!menu.sub" role="menuitem" @click="toggleDetails(menu.field);menu=null">☷ Подполя и уточнения</button></div>
 <div v-if="rawOpen" class="modal-backdrop"><section class="modal card" role="dialog" aria-modal="true" aria-label="Полная запись"><h2>Полная запись</h2><p>Служебный режим: все поля, включая скрытые и локальные.</p><textarea v-model="raw" rows="18" aria-label="Полная MARC запись"></textarea><div class="modal-actions"><button @click="rawOpen=false">Отмена</button><button class="primary" @click="applyRaw">Применить к рабочему листу</button></div></section></div>
+<dialog ref="collegeDialog" class="modal card" aria-labelledby="college-confirmation-title">
+  <h2 id="college-confirmation-title">Подтвердить наличие в колледже</h2>
+  <p>Отметьте экземпляр по его инвентарному номеру.</p>
+  <p v-if="error" role="alert">{{error}}</p>
+  <p v-if="!collegeCopyRows.length">У записи пока нет экземпляров.</p>
+  <div v-else class="table-wrap" style="max-height:50vh;overflow:auto">
+    <table><thead><tr><th>Инвентарный номер</th><th>Наличие</th></tr></thead><tbody>
+      <tr v-for="copy in collegeCopyRows" :key="copy.id">
+        <td>{{copy.inventory_number}}</td>
+        <td><template v-if="copy.college_confirmed_at"><span>Подтверждено</span> <button type="button" :disabled="busy||copy.status!=='active'" @click="confirmCollegeCopy(copy.id,true)">Отменить подтверждение</button></template>
+          <button v-else-if="copy.status==='active'" type="button" :disabled="busy" @click="confirmCollegeCopy(copy.id)">Подтвердить</button>
+          <span v-else>Экземпляр не действует</span></td>
+      </tr>
+    </tbody></table>
+  </div>
+  <div class="record-actions">
+    <button v-if="collegeOffset>0" type="button" :disabled="busy" @click="run(()=>loadCollegeCopies(editor!.id!,collegeOffset-50))">Назад</button>
+    <button v-if="collegeOffset+50<collegeTotal" type="button" :disabled="busy" @click="run(()=>loadCollegeCopies(editor!.id!,collegeOffset+50))">Далее</button>
+    <button type="button" @click="collegeDialog?.close()">Закрыть</button>
+  </div>
+</dialog>
 <dialog ref="deleteDialog" class="modal small card record-delete-dialog" aria-labelledby="delete-title" @cancel="busy?$event.preventDefault():deleteTarget=null" @close="deleteTarget=null"><template v-if="deleteTarget"><h2 id="delete-title">Удалить запись из каталога?</h2><p><strong>{{title(deleteTarget)}}</strong><br>Запись №{{deleteTarget.id}}</p><p>Удаление необратимо. Тип документа и справочники останутся. Несохранённые изменения этой записи будут потеряны.</p><p v-if="error" role="alert" class="delete-error">{{error}}</p><div class="modal-actions"><button autofocus :disabled="busy" @click="deleteTarget=null">Отмена</button><button class="danger-button" :disabled="busy" @click="deleteRecord">Удалить запись</button></div></template></dialog>
 </template>
 

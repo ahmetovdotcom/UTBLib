@@ -48,6 +48,12 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    networks:
+      default: {}
+      college_data: {}
+      library_proxy:
+        aliases:
+          - utblib-web
   importer:
     image: kaztbu-catalog-importer:${APP_VERSION:-2026-10-21}
     build:
@@ -65,3 +71,10 @@ services:
 volumes:
   postgres_data:
   import_reports:
+networks:
+  college_data:
+    external: true
+    name: utblib-college_default
+  library_proxy:
+    external: true
+    name: library_default

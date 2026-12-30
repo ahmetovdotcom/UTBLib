@@ -177,7 +177,7 @@ def copy_output(c,line=None,receipt=None):
         'inventory_number':c.inventory_number,'barcode':c.barcode,'sigla':c.sigla,'checked_on':c.checked_on,'note':c.note,
         'unit_price':money(line.unit_price if line else c.unit_price),'currency':line.currency if line else c.currency,
         'received_on':c.received_on,'source':c.source,'invoice':c.invoice or None,
-        'ksu_entry_id':c.ksu_entry_id}
+        'ksu_entry_id':c.ksu_entry_id,'college_confirmed_at':c.college_confirmed_at}
 
 def protected_copy_ids(s,ids):
     # Accounting history must not be cascaded away when correcting imported stock.
@@ -254,6 +254,47 @@ def make_router(auth,db):
         except IntegrityError:
             s.rollback();raise HTTPException(409,'Инвентарный номер или штрихкод уже используется')
         return copy_output(c)
+
+    @router.post('/copies/{id}/confirm-college')
+    def confirm_college(id:int,undo:bool=False,s=Depends(db)):
+        from .security import WORKSPACE
+        from .db import utcnow
+        from .circulation_models import CopyCirculation
+        if WORKSPACE!='college':
+            raise HTTPException(404,'Действие доступно только в фонде колледжа')
+        copy=s.scalar(select(Copy).where(Copy.id==id).with_for_update())
+        if copy is None:
+            raise HTTPException(404,'Экземпляр не найден')
+        if copy.status!='active':
+            raise HTTPException(409,'Подтвердить можно только действующий экземпляр')
+        if undo and copy.college_confirmed_at:
+            from .circulation_service import active_loan, active_reservation
+            if active_loan(s,id) or active_reservation(s,id):
+                raise HTTPException(409,'Экземпляр выдан или забронирован')
+            before=jsonable_encoder(copy_output(copy))
+            copy.college_confirmed_at=None
+            copy.version+=1
+            state=s.get(CopyCirculation,id,with_for_update=True)
+            if state is None:
+                s.add(CopyCirculation(copy_id=id,operation_state='processing'))
+            elif state.operation_state=='normal':
+                state.operation_state='processing'
+                state.version+=1
+            s.add(CopyHistory(copy_id=id,before=before,after=jsonable_encoder(copy_output(copy))))
+            s.commit()
+        if undo:
+            return {'college_confirmed_at':None}
+        if not copy.college_confirmed_at:
+            before=jsonable_encoder(copy_output(copy))
+            copy.college_confirmed_at=utcnow()
+            copy.version+=1
+            state=s.get(CopyCirculation,id,with_for_update=True)
+            if state and state.operation_state=='processing':
+                state.operation_state='normal'
+                state.version+=1
+            s.add(CopyHistory(copy_id=id,before=before,after=jsonable_encoder(copy_output(copy))))
+            s.commit()
+        return {'college_confirmed_at':copy.college_confirmed_at}
 
     @router.get('/records/{id}/copies')
     def copies(id:int,q:str='',offset:int=Query(0,ge=0),limit:int=Query(50,ge=1,le=100),s=Depends(db),user=Depends(auth)):

@@ -62,6 +62,8 @@ PRESETS['librarian']+=['readers.registry.view','visits.record','events.view','ev
 PRESETS['manager']=list(PERMISSIONS)
 PRESETS['reader']=['loans.view_own','loans.renew_own']
 COOKIE='library_session'
+WORKSPACE_COOKIE='utblib_workspace'
+WORKSPACE=os.getenv('UTBLIB_WORKSPACE','university')
 LIFETIME=12*60*60
 
 def digest(value): return hashlib.sha256(value.encode()).hexdigest()
@@ -262,18 +264,24 @@ def login(body:Login,request:Request,response:Response,s=Depends(get_db)):
     token=secrets.token_urlsafe(32)
     s.add(UserSession(token_hash=digest(token),user_id=user.id,expires_at=now+LIFETIME));audit(s,user.id,user.id,'login',{});s.commit()
     response.set_cookie(COOKIE,token,max_age=LIFETIME,httponly=True,samesite='strict',secure=os.getenv('COOKIE_SECURE','false').lower()=='true',path='/')
+    if WORKSPACE=='college':
+        response.set_cookie(WORKSPACE_COOKIE,'college',max_age=LIFETIME,httponly=True,samesite='strict',
+                            secure=request.url.scheme=='https' or os.getenv('COOKIE_SECURE','false').lower()=='true',path='/')
+    else:
+        response.delete_cookie(WORKSPACE_COOKIE,path='/')
     response.headers['Cache-Control']='no-store'
-    return {'user':public(user),'csrf_token':digest('csrf:'+token)}
+    return {'user':public(user),'csrf_token':digest('csrf:'+token),'workspace':WORKSPACE}
 
 @router.get('/auth/me')
 def me(request:Request,response:Response,user=Depends(identity)):
     response.headers['Cache-Control']='no-store'
-    return {'user':public(user),'csrf_token':digest('csrf:'+request.cookies[COOKIE])}
+    return {'user':public(user),'csrf_token':digest('csrf:'+request.cookies[COOKIE]),'workspace':WORKSPACE}
 
 @router.post('/auth/logout',status_code=204)
 def logout(request:Request,response:Response,user=Depends(identity),s=Depends(get_db)):
     s.execute(delete(UserSession).where(UserSession.token_hash==digest(request.cookies[COOKIE])));s.commit()
     response.delete_cookie(COOKIE,path='/')
+    response.delete_cookie(WORKSPACE_COOKIE,path='/')
 
 @router.post('/auth/password',status_code=204)
 def change_password(body:PasswordChange,response:Response,user=Depends(identity),s=Depends(get_db)):
@@ -281,6 +289,7 @@ def change_password(body:PasswordChange,response:Response,user=Depends(identity)
     user.password_hash=password_hash(body.new_password);user.version+=1
     s.execute(delete(UserSession).where(UserSession.user_id==user.id));audit(s,user.id,user.id,'password_change',{});s.commit()
     response.delete_cookie(COOKIE,path='/')
+    response.delete_cookie(WORKSPACE_COOKIE,path='/')
 
 @router.get('/users')
 def users(user=Depends(admin),s=Depends(get_db)):
@@ -299,7 +308,12 @@ def save_user(body,s,actor,id=None):
     before=public(target) if target else None
     if target is None: target=User(password_hash=password_hash(body.password),version=0);s.add(target)
     elif body.password: target.password_hash=password_hash(body.password)
-    target.username=body.username;target.display_name=body.display_name;target.role=body.role
+    username=body.username
+    if WORKSPACE=='college' and not username.startswith('college.'):
+        username='college.'+username
+    if len(username)>User.__table__.c.username.type.length:
+        raise HTTPException(422,'Логин слишком длинный с учётом префикса college.')
+    target.username=username;target.display_name=body.display_name;target.role=body.role
     target.permissions=[] if body.role=='admin' else [p for p in body.permissions if p in ('loans.view_own','loans.renew_own')] if body.role=='reader' else body.permissions;target.active=body.active;target.version+=1
     try:
         s.flush()

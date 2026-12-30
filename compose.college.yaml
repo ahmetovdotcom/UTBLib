@@ -1,0 +1,10 @@
+# Use with compose.server.yaml and compose.circulation.yaml under project utblib-college.
+services:
+  api:
+    environment:
+      UTBLIB_WORKSPACE: college
+      COOKIE_SECURE: 'true'
+  web:
+    profiles: [college-legacy-web]
+    networks: !override
+      default: {}

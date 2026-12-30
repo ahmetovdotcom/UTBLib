@@ -110,7 +110,7 @@ def save_type(body,s,id=None):
     for field in config:
         for tag, code in BOOK_CLASSIFICATION_FIELDS:
             if field['tag']==tag and locked_book_vocabulary(t,tag,code):
-                field.setdefault('vocabularies', {})[code]={'auto_add':False,'allow_edit':False}
+                field.setdefault('vocabularies', {})[code]={'auto_add':False,'allow_edit':(tag,code)==('245','b')}
     t.config=config
     s.add(t)
     try:
